@@ -13,14 +13,18 @@
     "test": "vitest run",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "openapi:lint": "redocly lint openapi/openapi.yaml"
+    "openapi:lint": "redocly lint openapi/openapi.yaml",
+    "db:migrate": "tsx src/db/cli.ts migrate",
+    "db:migrate:status": "tsx src/db/cli.ts status"
   },
   "dependencies": {
-    "fastify": "^5.12.10"
+    "fastify": "^5.12.10",
+    "pg": "8.23.1"
   },
   "devDependencies": {
     "@redocly/cli": "^2.98.0",
     "@types/node": "^26.6.12",
+    "@types/pg": "8.23.1",
     "eslint": "^10.17.0",
     "tsx": "^4.23.16",
     "typescript": "^6.0.3",
