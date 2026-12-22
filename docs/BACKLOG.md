@@ -48,6 +48,8 @@ Estado: plan de trabajo inicial para Claude Code | Versión 0.1
 **Aceptación:** experiencia móvil y fallback verificados.
 
 ## FA-03 — Reserva vinculada a prospecto
+**Estado:** Fase A implementada con mocks (motor de sincronización, bookingToken, citas LINKED/UNMATCHED, GET /v1/advisor/appointments). **Pendiente (Fase B), ver api/README.md: conexión ACTIVE obligatoria, rotación de claves HMAC, persistencia transaccional, formato real de Google, OAuth y control de cuotas; además:** adaptador real de Google, OAuth de solo lectura, bóveda de credenciales, planificador y verificación del formato real del campo «Código de reserva».
+
 **Como cliente registrado**, reservo sesión con asesor asignado.
 - Asociar solicitud/folio con confirmación verificable del proveedor.
 - Deduplicar eventos y clics; mostrar hora y zona.

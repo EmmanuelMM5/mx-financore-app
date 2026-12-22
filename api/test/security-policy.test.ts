@@ -270,9 +270,27 @@ describe('contrato OpenAPI conforme a la política', () => {
     ),
   );
 
-  it('ningún parámetro viaja en query ni en cookie', () => {
+  // Única excepción: paginación. cursor es una posición opaca y limit un entero; ninguno puede llevar datos personales.
+  const PAGINATION_QUERY = ['cursor', 'limit'];
+
+  it('ningún parámetro viaja en cookie y solo la paginación viaja en query', () => {
     expect(allParameters.length).toBeGreaterThan(0);
-    for (const p of allParameters) expect(['path', 'header']).toContain(p.in);
+    for (const p of allParameters) {
+      expect(['path', 'header', 'query']).toContain(p.in);
+      if (p.in === 'query') {
+        expect(PAGINATION_QUERY).toContain(p.name);
+        expect(p.path).toBe('/v1/advisor/appointments');
+      }
+    }
+  });
+
+  it('los parámetros de paginación declaran longitud y forma acotadas', () => {
+    const query = allParameters.filter((p) => p.in === 'query') as unknown as { name: string; schema: { maxLength?: number; maximum?: number; pattern?: string } }[];
+    expect(query.map((q) => q.name).sort()).toEqual(['cursor', 'limit']);
+    const cursor = query.find((q) => q.name === 'cursor')!;
+    expect(cursor.schema.maxLength).toBeLessThanOrEqual(200);
+    expect(cursor.schema.pattern).toBeDefined();
+    expect(query.find((q) => q.name === 'limit')!.schema.maximum).toBe(200);
   });
 
   it('la autenticación va solo por cabecera Authorization, nunca en la URL', () => {
@@ -288,7 +306,9 @@ describe('contrato OpenAPI conforme a la política', () => {
   it('las rutas solo contienen ids opacos, sin nombres de datos personales', () => {
     const personal = /email|correo|name|nombre|phone|telefono|rfc|curp|saldo|balance|income|ingreso|token|password|secret/i;
     for (const [path, ops] of Object.entries(doc.paths)) {
-      expect(path).not.toMatch(personal);
+      // ooking-token es el NOMBRE del recurso de emisión (POST sin valor en la ruta); la política prohíbe
+      // que la URL lleve un token, y eso lo garantiza la comprobación de parámetros de ruta de abajo.
+      expect(path.replace('/booking-token', '')).not.toMatch(personal);
       for (const op of Object.values(ops)) {
         for (const p of (op.parameters ?? []).map(resolve)) {
           if (p.in === 'path') expect(p.name).toBe('id');

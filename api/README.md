@@ -73,7 +73,31 @@ No pegar enlaces reales de asesores en el repositorio ni en pruebas.
 
 `GET /v1/advisors/{id}/booking` conserva sus cinco campos. `available=false` cubre configuración ausente, deshabilitada o asesor inactivo, con la misma respuesta byte a byte en los tres casos: no se revela la causa interna. Las reglas de acceso no cambian (ajeno 403, sin consentimiento vigente 404, sin token 401), así que el fallback nunca sustituye a la autorización. La presentación (redirección, estados de carga y error, móvil) es frontend y queda fuera: aún no existe aplicación web.
 
-## Pendiente (no resuelto en FC-00)
+## Sincronización de reservas (FA-03, Fase A)
+
+Solo con mocks: no hay OAuth, llamadas a Google, planificador ni infraestructura. Ver `docs/ARCHITECTURE.md` §8.1 punto 8.
+
+- Emisión: `POST /v1/consultation-requests/{id}/booking-token` (dueño de la solicitud). Lectura del asesor: `GET /v1/advisor/appointments` (cursor opaco, máx. 200). Estado de la conexión: `GET /v1/advisors/{id}/calendar-connection` (propietario o `platform_admin`, sin credenciales).
+- Configuración: `BOOKING_TOKEN_HMAC_KEY` (>= 32 caracteres, sin valor por omisión) y `BOOKING_TOKEN_TTL_HOURS` (1 a 720, 72 por omisión).
+- Motor: `src/domain/calendar-sync.ts`. Un ciclo por conexión (arrendamiento con dueño); `syncToken` avanza solo tras procesar y guardar todas las páginas; 410 fuerza una sincronización completa y una conciliación que verifica con `getEvent` y nunca cancela por simple ausencia; `AUTH_FAILED` pasa la conexión a `NEEDS_REAUTH` y apaga la vista de reservas (`available: false`, sin revelar la causa).
+- Una conexión rota o deshabilitada no se confunde con ausencia de horarios para el asesor: lo ve en `calendar-connection`. El cliente recibe la misma respuesta de siempre.
+- Sin conexión registrada, `available` no cambia (no hay aún flujo para conectar). En la Fase B debe exigirse una conexión `ACTIVE`.
+- Un evento cuyo código no se puede validar queda `UNMATCHED` y nunca `BOOKED`. Sin `event.created` queda `PENDING_VALIDATION`.
+
+### Pendientes de Fase B (obligatorios antes de un piloto con Google real)
+1. **Conexión `ACTIVE` obligatoria:** hoy, sin conexión registrada, `available` no cambia. Debe exigirse una conexión `ACTIVE` para ofrecer reservas y emitir códigos.
+2. **Rotación de claves HMAC:** cambiar `BOOKING_TOKEN_HMAC_KEY` invalida en silencio los códigos emitidos. Hace falta un identificador de versión de clave y verificación con claves anteriores durante la transición.
+3. **Persistencia transaccional:** la unicidad por solicitud, el arrendamiento y las transiciones atómicas deben respaldarse con transacciones o restricciones de unicidad (Firestore o PostgreSQL, aún sin decidir).
+4. **Validación del formato real de Google Calendar:** el campo «Código de reserva» en `description`, el significado de `created`, el comportamiento de una reprogramación y la compatibilidad de `fields` con `syncToken`.
+5. **OAuth de solo lectura:** flujo con PKCE y `state`, scope mínimo verificado, bóveda de credenciales cifradas, revocación y reautorización.
+6. **Control de cuotas:** límite de llamadas por asesor, espera creciente ante 403/429, y coste de la conciliación tras un 410 (una llamada `getEvent` por cita futura ausente).
+7. Decidir si un evento que falla siempre debe ir a cuarentena en lugar de bloquear la conexión.
+### Detalle de lo no verificado con Google real
+- Formato real de `description` con el campo «Código de reserva» (el extractor es estricto y todo lo ambiguo es `UNMATCHED`; hoy solo se conoce el formato `<b>Folio FinanCore</b>`).
+- Si `created` refleja el momento de la reserva y si una reprogramación conserva el `id`.
+- Scope OAuth mínimo y su clasificación para la verificación de Google.
+- Que `projectEvent` use solo `created`, `updated`, `status` y los campos mínimos, y que `fields` sea compatible con `syncToken`.
+
 
 - **Formatos de enlace de Google Calendar sin verificar (FA-01).** `calendar.google.com` y `calendar.app.google` son candidatos del propietario del proyecto; una búsqueda en la documentación pública de Google no confirmó el formato exacto de los enlaces de páginas de citas. Hasta probarlo con una cuenta real, la lista solo valida el hostname, no la ruta. Pendiente: crear una página de citas, copiar su enlace y ajustar `ALLOWED_BOOKING_HOSTS` (y, si procede, añadir validación de ruta).
 - `platform_admin` sin alcance por asesor ni auditoría persistente más allá de `updatedAt`/`updatedBy` del último cambio; no hay historial de versiones ni control de concurrencia (gana la última escritura).

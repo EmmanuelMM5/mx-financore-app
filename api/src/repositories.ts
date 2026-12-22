@@ -1,4 +1,17 @@
-import type { Advisor, BookingConfig, Consent, ConsultationRequest } from './domain/types.js';
+import type {
+  Advisor,
+  Appointment,
+  BookingConfig,
+  BookingProvider,
+  BookingToken,
+  BookingTokenRevocation,
+  CalendarConnection,
+  Consent,
+  ConnectionStatus,
+  ConsultationRequest,
+  LinkedAppointment,
+  RequestStatus,
+} from './domain/types.js';
 
 /**
  * Contratos de persistencia. Son asíncronos para que una base real (Firestore o PostgreSQL,
@@ -56,10 +69,91 @@ export interface ConsultationRequestRepository {
    * guarda la nueva (`created`).
    */
   create(request: ConsultationRequest, idempotencyKey: string): Promise<CreateRequestResult>;
+
+  /**
+   * Atómica (comparar y cambiar). Pasa la solicitud a `to` solo si su estado actual está en
+   * `from`. Devuelve la solicitud actualizada o `undefined` si no existe o el estado no coincide.
+   */
+  transition(id: string, from: readonly RequestStatus[], to: RequestStatus): Promise<ConsultationRequest | undefined>;
+}
+
+export interface SyncPatch {
+  status?: ConnectionStatus;
+  syncToken?: string | null;
+  needsFullSync?: boolean;
+  lastSuccessAt?: Date;
+  consecutiveFailures?: number;
+}
+
+export interface CalendarConnectionRepository {
+  get(advisorId: string): Promise<CalendarConnection | undefined>;
+
+  /**
+   * Atómica. Toma el arrendamiento si no existe o venció y devuelve la conexión. Devuelve
+   * `undefined` si no hay conexión o si otro ciclo tiene un arrendamiento vigente.
+   */
+  acquireLease(advisorId: string, owner: string, now: Date, until: Date): Promise<CalendarConnection | undefined>;
+
+  /**
+   * Atómica y con barrera (fencing): solo aplica el cambio si `owner` sigue siendo el titular del
+   * arrendamiento. Devuelve `false` si otro ciclo lo tomó, y entonces no cambia nada.
+   */
+  commit(advisorId: string, owner: string, patch: SyncPatch): Promise<boolean>;
+
+  /** Libera el arrendamiento solo si `owner` es el titular. */
+  release(advisorId: string, owner: string): Promise<void>;
+}
+
+export interface BookingTokenRepository {
+  /**
+   * Atómica. Revoca (`REISSUED`) los tokens vigentes de la misma solicitud y guarda el nuevo.
+   * No toca ninguna cita ya vinculada.
+   */
+  issue(token: BookingToken, now: Date): Promise<void>;
+
+  /** Busca por HMAC dentro de un asesor, cualquiera que sea su estado. El dominio decide. */
+  findByHash(advisorId: string, hash: string): Promise<BookingToken | undefined>;
+
+  /** Idempotente: `ACTIVE` pasa a `LINKED`; en cualquier otro estado no cambia nada. */
+  markLinked(id: string, now: Date): Promise<void>;
+
+  /** Idempotente. Revoca los tokens `ACTIVE` o `LINKED` de ese usuario hacia ese asesor. */
+  revokeByUserAndAdvisor(userId: string, advisorId: string, reason: BookingTokenRevocation): Promise<void>;
+}
+
+export type SaveAppointmentResult = 'saved' | 'conflict' | 'duplicate-active';
+
+export interface AppointmentPage {
+  /** Posición de la última cita ya entregada, o `null` para empezar. */
+  after: { startAtMs: number; id: string } | null;
+  limit: number;
+}
+
+export interface AppointmentRepository {
+  getByProviderId(advisorId: string, provider: BookingProvider, providerBookingId: string): Promise<Appointment | undefined>;
+
+  /** Cita `LINKED` y `BOOKED` de la solicitud, si existe. */
+  findActiveLinkedByRequest(requestId: string): Promise<LinkedAppointment | undefined>;
+
+  /**
+   * Atómica. `expectedVersion === null` inserta (`conflict` si ya existe la pareja asesor,
+   * proveedor, id). Con número, actualiza solo si la versión guardada coincide (`conflict` si no).
+   * Rechaza (`duplicate-active`) dejar dos citas `LINKED` y `BOOKED` para la misma solicitud.
+   */
+  save(appointment: Appointment, expectedVersion: number | null): Promise<SaveAppointmentResult>;
+
+  /** Más recientes primero; orden estable por (inicio, id) y siempre dentro de un asesor. */
+  listByAdvisor(advisorId: string, page: AppointmentPage): Promise<Appointment[]>;
+
+  /** Citas no canceladas que empiezan después de `from`, para conciliar tras un 410. */
+  listUpcomingActive(advisorId: string, from: Date): Promise<Appointment[]>;
 }
 
 export interface Repositories {
   advisors: AdvisorRepository;
   consents: ConsentRepository;
   requests: ConsultationRequestRepository;
+  connections: CalendarConnectionRepository;
+  bookingTokens: BookingTokenRepository;
+  appointments: AppointmentRepository;
 }

@@ -178,6 +178,94 @@ paths:
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
+  /v1/advisors/{id}/calendar-connection:
+    get:
+      operationId: getCalendarConnection
+      summary: Estado de la conexión con el calendario (propietario o PLATFORM_ADMIN)
+      description: |
+        Solo el asesor propietario o `platform_admin`; cualquier otro rol o un asesor ajeno recibe el
+        mismo 403, exista o no el id. Nunca expone credenciales, `calendarId` ni tokens de
+        sincronización. `requiresReauthorization` indica que el asesor debe volver a autorizar el
+        acceso de solo lectura; mientras tanto la vista de clientes responde `available: false`.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Estado de la conexión.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CalendarConnectionStatus' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/advisor/appointments:
+    get:
+      operationId: listAdvisorAppointments
+      summary: Citas del asesor autenticado
+      description: |
+        Solo las citas del propio asesor; `platform_admin`, `admin` y usuarios reciben 403.
+        Orden estable: inicio descendente y, a igual inicio, id descendente. Paginación por cursor
+        opaco (`nextCursor`); la página máxima es de 200 elementos. Una cita `UNMATCHED` nunca se
+        presenta como `BOOKED`. La respuesta no incluye nombre, correo ni teléfono del invitado,
+        identificadores del proveedor ni respuestas del cuestionario. `folio` solo aparece en citas
+        vinculadas.
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          description: Posición opaca devuelta como `nextCursor`. Un cursor mal formado responde 400.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 200
+            pattern: '^[A-Za-z0-9_-]{1,200}$'
+        - name: limit
+          in: query
+          required: false
+          description: Elementos por página. 50 por omisión.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        '200':
+          description: Página de citas.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AppointmentPage' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/consultation-requests/{id}/booking-token:
+    post:
+      operationId: issueBookingToken
+      summary: Emitir un código de reserva para una solicitud propia
+      description: |
+        Solo el usuario dueño de la solicitud. El `bookingToken` es una referencia aleatoria de 128
+        bits que el usuario pega en el campo «Código de reserva» de la página de reservas; no es
+        el folio, no contiene datos del usuario y **no concede acceso a ningún dato**. Se muestra
+        una sola vez (`Cache-Control: no-store`) y solo se guarda su HMAC. Emitir otro revoca el
+        anterior. Caduca (72 h por omisión); la caducidad solo impide vinculaciones nuevas y nunca
+        cancela una cita ya vinculada. Todas las causas que impiden la emisión (sin consentimiento,
+        solicitud no abierta, reservas apagadas, conexión que requiere reautorización) responden el
+        mismo 409. 503 si la función no está habilitada en el servidor.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '201':
+          description: Código emitido.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingTokenIssued' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+        '503': { $ref: '#/components/responses/Problem' }
   /v1/consultation-requests:
     post:
       operationId: createConsultationRequest
@@ -328,6 +416,54 @@ components:
         updatedBy:
           type: string
           description: Usuario autenticado que hizo el último cambio efectivo.
+    CalendarConnectionStatus:
+      type: object
+      required: [status, requiresReauthorization, lastSuccessAt]
+      additionalProperties: false
+      properties:
+        status: { type: string, enum: [ACTIVE, NEEDS_REAUTH, DISABLED] }
+        requiresReauthorization: { type: boolean }
+        lastSuccessAt: { type: [string, 'null'], format: date-time }
+    BookingTokenIssued:
+      type: object
+      required: [bookingToken, expiresAt]
+      additionalProperties: false
+      properties:
+        bookingToken:
+          type: string
+          description: 26 símbolos Crockford en grupos de 4 (se normaliza al recibirse). Se muestra una sola vez.
+        expiresAt: { type: string, format: date-time }
+    Appointment:
+      type: object
+      required: [id, link, reason, folio, startAt, endAt, timezone, status]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        link:
+          type: string
+          enum: [LINKED, UNMATCHED, PENDING_VALIDATION]
+          description: Solo `LINKED` es una reserva verificada.
+        reason:
+          type: [string, 'null']
+          enum: [NO_CODE, CODE_NOT_RECOGNIZED, AMBIGUOUS, DUPLICATE_ACTIVE, CREATED_MISSING, null]
+        folio: { type: [string, 'null'], description: Solo en citas `LINKED`. }
+        startAt: { type: string, format: date-time }
+        endAt: { type: string, format: date-time }
+        timezone: { type: string }
+        status:
+          type: string
+          enum: [BOOKED, CANCELLED, ACTIVE_UNVERIFIED, CANCELLED_UNVERIFIED]
+          description: '`BOOKED` solo existe para citas `LINKED`.'
+    AppointmentPage:
+      type: object
+      required: [items, nextCursor]
+      additionalProperties: false
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items: { $ref: '#/components/schemas/Appointment' }
+        nextCursor: { type: [string, 'null'] }
     ClientBookingView:
       type: object
       required: [advisorId, available, provider, bookingPageUrl, timezone]

@@ -5,7 +5,13 @@ import type { Clock } from '../shared/clock.js';
 import { forbidden, invalidRequest, notFound } from '../shared/errors.js';
 import { isValidIanaZone } from '../shared/time.js';
 import { assertOwnAdvisor } from './access.js';
-import { BOOKING_PROVIDERS, type Advisor, type BookingConfig, type BookingProvider } from './types.js';
+import {
+  BOOKING_PROVIDERS,
+  type Advisor,
+  type BookingConfig,
+  type BookingProvider,
+  type CalendarConnection,
+} from './types.js';
 
 /**
  * Hostnames exactos permitidos por proveedor. Son candidatos: los formatos oficiales de enlace
@@ -133,9 +139,13 @@ export function toBookingConfigResponse(config: BookingConfig) {
  * Vista para clientes: lista cerrada de campos. `available` solo indica que la configuración
  * está habilitada y el asesor activo; no significa que existan horarios libres.
  */
-export function toClientBookingView(advisor: Advisor, calendar: CalendarProvider) {
+export function toClientBookingView(advisor: Advisor, calendar: CalendarProvider, connection?: CalendarConnection) {
   const config = advisor.bookingConfig;
-  if (advisor.status !== 'ACTIVE' || !config?.enabled) {
+  // Una conexión que requiere reautorización o está deshabilitada apaga la ruta automatizada de
+  // reservas con la misma respuesta de siempre: la causa no se revela. Sin conexión registrada no
+  // cambia nada (hasta que exista el flujo para conectar, en la Fase B).
+  const connectionBroken = connection !== undefined && connection.status !== 'ACTIVE';
+  if (advisor.status !== 'ACTIVE' || !config?.enabled || connectionBroken) {
     return { advisorId: advisor.id, available: false, provider: null, bookingPageUrl: null, timezone: null };
   }
   return {

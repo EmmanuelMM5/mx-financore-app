@@ -74,21 +74,98 @@ export interface ConsultationRequest {
   consentId: string;
 }
 
-export interface Appointment {
+/** Estado observado en el proveedor de calendario (no es un estado de FinanCore). */
+export type ProviderStatus = 'ACTIVE' | 'CANCELLED';
+
+/** Motivos de una cita sin vincular. Pocos y uniformes: no deben servir de oráculo de tokens. */
+export type UnmatchedReason = 'NO_CODE' | 'CODE_NOT_RECOGNIZED' | 'AMBIGUOUS' | 'DUPLICATE_ACTIVE';
+
+/** Campos del proveedor y de versión comunes a toda cita observada. Nada personal. */
+interface AppointmentBase {
   id: string;
-  requestId: string;
   advisorId: string;
-  provider: string;
+  provider: BookingProvider;
   providerBookingId: string;
+  /** Marcas del proveedor para ordenar versiones; nunca se reciben de un cliente. */
+  providerUpdated: Date | null;
+  providerEtag: string | null;
   startAtUTC: Date;
   endAtUTC: Date;
   timezone: string;
-  bookingStatus: BookingStatus;
-  confirmationStatus: ConfirmationStatus;
-  welcomeStatus: WelcomeStatus;
+  /** Sube en cada cambio efectivo. Base de la comparación y escritura optimista. */
   version: number;
 }
 
+/** Reserva verificada y asociada a una solicitud. Solo aquí existe `BOOKED`. */
+export interface LinkedAppointment extends AppointmentBase {
+  link: 'LINKED';
+  requestId: string;
+  /** Token que originó el vínculo; permite repetir de forma idempotente sus efectos tras una interrupción. */
+  tokenId: string;
+  bookingStatus: Extract<BookingStatus, 'BOOKED' | 'CANCELLED'>;
+  confirmationStatus: ConfirmationStatus;
+  welcomeStatus: WelcomeStatus;
+}
+
+/**
+ * Reserva observada sin asociación verificable. Sin `requestId` y sin `bookingStatus`: no puede
+ * representar `BOOKED`. Una transición futura a `LINKED` exigirá evidencia, autorización e
+ * idempotencia (docs/ARCHITECTURE.md); la sincronización nunca la promueve.
+ */
+export interface UnmatchedAppointment extends AppointmentBase {
+  link: 'UNMATCHED';
+  reason: UnmatchedReason;
+  providerStatus: ProviderStatus;
+}
+
+/** Reserva con código válido pero sin `created` confiable: queda pendiente, sin vincular. */
+export interface PendingValidationAppointment extends AppointmentBase {
+  link: 'PENDING_VALIDATION';
+  reason: 'CREATED_MISSING';
+  providerStatus: ProviderStatus;
+}
+
+export type Appointment = LinkedAppointment | UnmatchedAppointment | PendingValidationAppointment;
+
+export const OPEN_REQUEST_STATUSES: readonly RequestStatus[] = ['REQUESTED', 'CONTACT_PENDING', 'CONTACT_CONFIRMED'];
+
+export type BookingTokenStatus = 'ACTIVE' | 'LINKED' | 'REVOKED';
+export type BookingTokenRevocation = 'REISSUED' | 'CONSENT_REVOKED';
+
+/**
+ * Referencia de correlación entre una reserva externa y una solicitud. Se guarda solo el HMAC.
+ * No concede acceso a ningún dato. `EXPIRED` no se almacena: se calcula con `expiresAt`.
+ */
+export interface BookingToken {
+  id: string;
+  requestId: string;
+  userId: string;
+  advisorId: string;
+  hash: string;
+  status: BookingTokenStatus;
+  revokedReason: BookingTokenRevocation | null;
+  issuedAt: Date;
+  expiresAt: Date;
+  linkedAt: Date | null;
+}
+
+export type ConnectionStatus = 'ACTIVE' | 'NEEDS_REAUTH' | 'DISABLED';
+
+/**
+ * Conexión de un asesor con su calendario. NO guarda credenciales (irán en una bóveda en la
+ * Fase B). `calendarId` puede ser un correo: nunca se expone ni se registra.
+ */
+export interface CalendarConnection {
+  advisorId: string;
+  provider: BookingProvider;
+  calendarId: string;
+  status: ConnectionStatus;
+  syncToken: string | null;
+  needsFullSync: boolean;
+  lastSuccessAt: Date | null;
+  consecutiveFailures: number;
+  lease: { owner: string; until: Date } | null;
+}
 export interface Reminder {
   id: string;
   appointmentId: string;

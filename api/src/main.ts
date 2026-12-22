@@ -16,6 +16,7 @@ const app = buildApp({
   verifier: new DevTokenVerifier({}),
   calendar: new MockCalendarProvider(config.calendarWebhookSecret),
   logStream: process.stdout,
+  bookingTokens: { hmacKey: config.bookingTokenHmacKey, ttlMs: config.bookingTokenTtlHours * 3_600_000 },
 });
 
 await app.listen({ port: config.port, host: config.host });

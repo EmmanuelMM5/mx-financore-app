@@ -40,3 +40,9 @@ export const outdatedConsentVersion = (current: string) =>
     'Versión de consentimiento obsoleta',
     `La versión vigente es ${current}. Muestra el texto actual al usuario antes de reintentar.`,
   );
+
+export const bookingUnavailable = () =>
+  new AppError(409, 'booking-unavailable', 'Reserva no disponible', 'No es posible iniciar una reserva ahora.');
+
+export const featureDisabled = () =>
+  new AppError(503, 'feature-disabled', 'Función no disponible', 'Esta función no está habilitada.');

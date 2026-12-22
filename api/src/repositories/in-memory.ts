@@ -1,4 +1,4 @@
-import type { Advisor, BookingConfig, Consent, ConsultationRequest } from '../domain/types.js';
+import type { Advisor, BookingConfig, Consent, ConsultationRequest, RequestStatus } from '../domain/types.js';
 import type {
   AdvisorRepository,
   ConsentRepository,
@@ -7,6 +7,11 @@ import type {
   GrantOutcome,
   Repositories,
 } from '../repositories.js';
+import {
+  InMemoryAppointmentRepository,
+  InMemoryBookingTokenRepository,
+  InMemoryCalendarConnectionRepository,
+} from './in-memory-sync.js';
 
 // Implementación para pruebas y desarrollo local. Cada método es síncrono por dentro, así que
 // cada operación es atómica en un único proceso de Node. Una base real debe lograrlo con
@@ -126,12 +131,26 @@ export class InMemoryConsultationRequestRepository implements ConsultationReques
     this.byKey.set(keyId, request.id);
     return { kind: 'created', request: copy(request) };
   }
+
+  async transition(
+    id: string,
+    from: readonly RequestStatus[],
+    to: RequestStatus,
+  ): Promise<ConsultationRequest | undefined> {
+    const found = this.items.get(id);
+    if (!found || !from.includes(found.status)) return undefined;
+    found.status = to;
+    return copy(found);
+  }
 }
 
 export interface InMemoryRepositories extends Repositories {
   advisors: InMemoryAdvisorRepository;
   consents: InMemoryConsentRepository;
   requests: InMemoryConsultationRequestRepository;
+  connections: InMemoryCalendarConnectionRepository;
+  bookingTokens: InMemoryBookingTokenRepository;
+  appointments: InMemoryAppointmentRepository;
 }
 
 export function createInMemoryRepositories(): InMemoryRepositories {
@@ -139,5 +158,8 @@ export function createInMemoryRepositories(): InMemoryRepositories {
     advisors: new InMemoryAdvisorRepository(),
     consents: new InMemoryConsentRepository(),
     requests: new InMemoryConsultationRequestRepository(),
+    connections: new InMemoryCalendarConnectionRepository(),
+    bookingTokens: new InMemoryBookingTokenRepository(),
+    appointments: new InMemoryAppointmentRepository(),
   };
 }

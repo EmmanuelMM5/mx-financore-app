@@ -93,6 +93,10 @@ export async function revokeConsent(
   const user = requireUser(auth);
   const revoked = await repos.consents.revoke(id, user.userId, clock.now());
   if (!revoked) throw notFound();
+  // Sin consentimiento vigente hacia ese asesor, los códigos de reserva emitidos dejan de servir.
+  // Si todavía queda uno vigente (se revocó uno ya reemplazado), los códigos siguen siendo válidos.
+  const stillActive = await repos.consents.findActiveShare(user.userId, revoked.advisorId, clock.now());
+  if (!stillActive) await repos.bookingTokens.revokeByUserAndAdvisor(user.userId, revoked.advisorId, 'CONSENT_REVOKED');
   return revoked;
 }
 

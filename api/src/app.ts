@@ -6,6 +6,8 @@ import {
   toBookingConfigResponse,
   toClientBookingView,
 } from './domain/booking-config.js';
+import { listAdvisorAppointments, toConnectionResponse } from './domain/appointments.js';
+import { issueBookingToken, type BookingTokenSettings } from './domain/booking-token.js';
 import { consentStatusFor, grantConsent, revokeConsent, toConsentResponse } from './domain/consents.js';
 import { createConsultationRequest } from './domain/requests.js';
 import type { CalendarProvider } from './providers/calendar.js';
@@ -20,6 +22,8 @@ export interface AppDeps {
   clock: Clock;
   verifier: TokenVerifier;
   calendar: CalendarProvider;
+  /** Emisión de códigos de reserva. Sin hmacKey la emisión queda desactivada (503). */
+  bookingTokens?: BookingTokenSettings;
   /** Destino de logs. Sin él no se registra nada (pruebas). main.ts pasa la salida estándar. */
   logStream?: { write(line: string): void };
 }
@@ -107,7 +111,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const allowed = await repos.consents.findActiveShare(auth.userId, advisor.id, clock.now());
       if (!allowed) throw notFound();
     }
-    return toClientBookingView(advisor, calendar);
+    return toClientBookingView(advisor, calendar, await repos.connections.get(advisor.id));
   });
 
   // Configuración de reservas: propietario o PLATFORM_ADMIN. Nunca expone datos financieros.
@@ -121,6 +125,28 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.put<{ Params: { id: string } }>('/v1/advisors/:id/booking-config', async (request) => {
     const auth = await authenticate(verifier, request);
     return toBookingConfigResponse(await replaceBookingConfig(repos, clock, auth, request.params.id, request.body));
+  });
+
+  // Estado de la conexión con el calendario: propietario o PLATFORM_ADMIN. Sin credenciales.
+  app.get<{ Params: { id: string } }>('/v1/advisors/:id/calendar-connection', async (request) => {
+    const auth = await authenticate(verifier, request);
+    await loadAdvisorForBookingConfig(repos, auth, request.params.id);
+    const connection = await repos.connections.get(request.params.id);
+    if (!connection) throw notFound('El asesor aún no tiene una conexión con su calendario.');
+    return toConnectionResponse(connection);
+  });
+
+  // Citas del propio asesor, con paginación por cursor opaco.
+  app.get('/v1/advisor/appointments', async (request) => {
+    const auth = await authenticate(verifier, request);
+    return listAdvisorAppointments(repos, auth, request.query as { cursor?: unknown; limit?: unknown });
+  });
+
+  // Código de reserva para una solicitud propia. Se muestra una sola vez; nunca se guarda en claro.
+  app.post<{ Params: { id: string } }>('/v1/consultation-requests/:id/booking-token', async (request, reply) => {
+    const auth = await authenticate(verifier, request);
+    const issued = await issueBookingToken(repos, clock, deps.bookingTokens ?? { hmacKey: null, ttlMs: 0 }, auth, request.params.id);
+    return reply.status(201).header('cache-control', 'no-store').send(issued);
   });
 
   // Consentimientos. El usuario sale del token, nunca del cuerpo.
