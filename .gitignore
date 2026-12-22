@@ -3,3 +3,11 @@ dist/
 coverage/
 .env
 .env.*
+
+# PostgreSQL local (FA-03 B1.1): los datos viven fuera del repo, en %LOCALAPPDATA%\mx-financore\pg.
+# Estas reglas son una red de seguridad por si algo se copia al repositorio.
+.pg-local/
+pg-password*
+*.pgpass
+pgpass.conf
+postmaster.pid

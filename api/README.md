@@ -86,6 +86,16 @@ Solo con mocks: no hay OAuth, llamadas a Google, planificador ni infraestructura
 - **Rotación de claves HMAC:** cada token guarda su `keyId`. Procedimiento: (1) migrar los tokens heredados sin `keyId` a `k1` (`backfillLegacyKeyId`) **antes** de activar la rotación en un entorno persistente; (2) añadir `k2` al llavero y marcarla activa, conservando `k1`; (3) retirar `k1` solo cuando no queden tokens utilizables con ella: el arranque falla si se retira una clave con tokens vigentes (`assertKeyringRetainsUsableTokens`; el error nombra solo el `keyId`). Nada de esto se registra en logs.
 - Un evento cuyo código no se puede validar queda `UNMATCHED` y nunca `BOOKED`. Sin `event.created` queda `PENDING_VALIDATION`.
 
+### B1.1a — PostgreSQL portable local (solo scripts; nada ejecutado)
+Scripts en `api/scripts/pg-local/` (PowerShell, solo ASCII). **Ninguno se ejecuta solo ni forma parte de `npm test`.** Estado: B1.1a escrito y revisado (sintaxis y patrones inseguros); sin binarios, sin cluster, sin migraciones, sin `pg`.
+
+- **Ubicación:** `%LOCALAPPDATA%\mx-financore\pg` (binarios, datos, secretos y log), **fuera de OneDrive** y del repositorio. Los scripts se niegan a usar una raíz bajo OneDrive. Puerto **54329**, solo **127.0.0.1**, **SCRAM-SHA-256**, una única regla en `pg_hba.conf`; sin `trust`, sin IPv6 y sin servicios de Windows, PATH, registro ni exclusiones de Microsoft Defender.
+- **Scripts:** `pg-local-install.ps1` (descarga: exige `-Url` HTTPS de un host permitido y `-Sha256`; verifica firma Authenticode y versión 17.12; rechaza rutas del ZIP fuera del destino), `pg-local-init.ps1` (contraseña aleatoria en archivo con ACL solo del usuario; `initdb --pwfile`; sin registrar sentencias), `pg-local-start.ps1` (falla sin tocar nada si el puerto está ocupado; comprueba que solo escucha en loopback), `pg-local-stop.ps1` (solo este cluster), `pg-local-status.ps1` (0 correcto, 3 detenido, 1 problema) y `pg-local-clean.ps1` (con confirmación; `-All` borra también binarios; solo borra dentro de la raíz).
+- **Integridad:** el hash que calcula el script **no es una prueba independiente**: se compara con el `-Sha256` que aporta la persona desde una fuente que ella verifique. No se versiona ningún `CHECKSUMS.txt` (confiaría en el primer uso).
+- **Contraseña:** nunca en argumentos ni en pantalla; `psql` la recibe por `PGPASSWORD` solo en el entorno del proceso del script, que se borra al terminar.
+- **Pruebas de BD (B1.1d, aún no existen):** `DATABASE_URL_TEST` solo se aceptará hacia 127.0.0.1 o localhost; cada prueba crea y limpia **solo** el esquema que creó (no se borran esquemas `test_*` ajenos).
+- **Pendiente de confirmar antes de B1.1b:** el host exacto de descarga (el script usa `get.enterprisedb.com` por omisión, sin verificar), que la fuente esté enlazada por postgresql.org, y que el ZIP sea x64.
+
 ### B1.0 — contrato compartido de repositorios (hecho)
 - `test/contract/repositories.contract.ts` + `test/contract/in-memory.fixture.ts`; `test/repositories.contract.test.ts` lo ejecuta contra memoria (49 casos, concurrencia incluida). Una implementación nueva solo aporta una `ContractFixture`.
 - Ajustes aprobados para B1.1 a B1.5 (transacciones compartidas, fencing con generación, secuencia de idempotencia, `backfill` explícito): ver `docs/ARCHITECTURE.md` §8.2. No implementados.
