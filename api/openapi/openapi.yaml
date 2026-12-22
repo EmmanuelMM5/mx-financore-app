@@ -1,0 +1,190 @@
+openapi: 3.1.0
+info:
+  title: MX FinanCore API
+  version: 0.1.0
+  summary: Contrato inicial (FC-00). Solo describe los endpoints implementados.
+  description: |
+    Los endpoints candidatos restantes de docs/ARCHITECTURE.md §7 se añaden junto con la
+    tarea que los implementa. Los errores usan Problem Details (RFC 9457).
+  license:
+    name: Proprietary
+    identifier: LicenseRef-Proprietary
+servers:
+  - url: http://127.0.0.1:3000
+    description: Desarrollo local
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Estado del servicio
+      security: []
+      responses:
+        '200':
+          description: Servicio activo.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    const: ok
+  /v1/advisors/{id}/booking:
+    get:
+      operationId: getAdvisorBooking
+      summary: Enlace de reservas del asesor
+      description: Visible para el propio asesor o para un usuario con consentimiento vigente hacia ese asesor.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Enlace de reservas.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [advisorId, bookingPageUrl]
+                properties:
+                  advisorId:
+                    type: string
+                  bookingPageUrl:
+                    type: [string, 'null']
+                    format: uri
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/consultation-requests:
+    post:
+      operationId: createConsultationRequest
+      summary: Solicitar asesoría
+      description: |
+        Requiere consentimiento vigente del usuario hacia el asesor. Idempotente por
+        `Idempotency-Key`: repetir la clave devuelve la misma solicitud con 200.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [advisorId, consentId]
+              properties:
+                advisorId:
+                  type: string
+                consentId:
+                  type: string
+                source:
+                  type: string
+                  default: public
+      responses:
+        '200':
+          description: Solicitud ya creada con esa clave.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationRequestCreated' }
+        '201':
+          description: Solicitud creada.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConsultationRequestCreated' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/advisor/prospects:
+    get:
+      operationId: listAdvisorProspects
+      summary: Prospectos del asesor autenticado
+      responses:
+        '200':
+          description: Solo los prospectos del propio asesor.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prospects]
+                properties:
+                  prospects:
+                    type: array
+                    items: { $ref: '#/components/schemas/Prospect' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+  /v1/advisor/prospects/{id}:
+    get:
+      operationId: getAdvisorProspect
+      summary: Detalle de un prospecto
+      description: Responde 404 si el prospecto pertenece a otro asesor, para no revelar su existencia.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Prospecto.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Prospect' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  responses:
+    Problem:
+      description: Error (Problem Details, RFC 9457).
+      content:
+        application/problem+json:
+          schema: { $ref: '#/components/schemas/Problem' }
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+    RequestStatus:
+      type: string
+      enum:
+        - REQUESTED
+        - CONTACT_PENDING
+        - CONTACT_CONFIRMED
+        - APPOINTMENT_SCHEDULED
+        - ASSESSMENT_IN_PROGRESS
+        - CLOSED
+    ConsultationRequestCreated:
+      type: object
+      required: [id, folio, status]
+      properties:
+        id: { type: string }
+        folio:
+          type: string
+          description: Folio opaco de 16 caracteres; no contiene datos del usuario.
+        status: { $ref: '#/components/schemas/RequestStatus' }
+    Prospect:
+      type: object
+      required: [id, folio, status, source]
+      properties:
+        id: { type: string }
+        folio: { type: string }
+        status: { $ref: '#/components/schemas/RequestStatus' }
+        source: { type: string }
