@@ -33,7 +33,9 @@ No crear recursos ni activar facturación antes de revisar costos, cuotas y perm
 
 ## 4. Entidades mínimas
 - `User`: id, authId, perfil mínimo, preferencias.
-- `Advisor`: id, tenantId, estado, bookingProvider, bookingPageUrl, contactChannels.
+- `Advisor`: id, tenantId, estado, `bookingConfig` (nullable), contactChannels.
+- `BookingConfig` (FA-01): provider (`GOOGLE_CALENDAR` en el MVP), pageUrl (HTTPS, host exacto permitido, sin credenciales ni puerto), timezone IANA, enabled, updatedAt, updatedBy. Solo un enlace público: nunca credenciales ni tokens. `Advisor.status` (lo habilita FinanCore) y `bookingConfig.enabled` (interruptor del asesor) son independientes; la reserva solo se ofrece si ambos están activos.
+- Roles: `user`, `advisor`, `platform_admin` (soporte de FinanCore: solo gestiona configuración de agenda, sin acceso a cuestionarios, precalificaciones ni diagnósticos) y `admin` genérico, sin permisos especiales. Los administradores de despachos futuros tendrán alcance limitado por organización; aún no existe modelo de organizaciones.
 - `Assessment`: id, userId opcional, questionVersion, answers, generatedAt.
 - `Prequalification`: id, userId, objectives[], readiness, timeframe, expectation, updatedAt.
 - `Consent`: id, userId, advisorId, purpose, scope, version, grantedAt, revokedAt.

@@ -1,19 +1,20 @@
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { MockCalendarProvider } from './providers/mocks.js';
+import { createInMemoryRepositories } from './repositories/in-memory.js';
 import { DevTokenVerifier } from './shared/auth.js';
 import { systemClock } from './shared/clock.js';
-import { InMemoryStore } from './store.js';
 
 const config = loadConfig(process.env);
 
-// Sin datos sembrados ni tokens fijos: en FC-00 el servidor local solo expone /health y rechaza
-// toda operación autenticada hasta que exista un verificador real (Firebase).
+// Sin datos sembrados ni tokens fijos: el servidor local solo expone /health y rechaza toda
+// operación autenticada hasta que exista un verificador real (Firebase).
+// El secreto del webhook no tiene valor por omisión: sin él, los webhooks quedan desactivados.
 const app = buildApp({
-  store: new InMemoryStore(),
+  repos: createInMemoryRepositories(),
   clock: systemClock,
   verifier: new DevTokenVerifier({}),
-  calendar: new MockCalendarProvider(process.env.CALENDAR_WEBHOOK_SECRET ?? 'dev-only-secret'),
+  calendar: new MockCalendarProvider(config.calendarWebhookSecret),
 });
 
 await app.listen({ port: config.port, host: config.host });

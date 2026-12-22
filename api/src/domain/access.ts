@@ -21,7 +21,7 @@ export function assertCanReadRequest(auth: AuthContext, request: ConsultationReq
 export function hasActiveConsent(consent: Consent | null, advisorId: string, now: Date): boolean {
   return (
     consent !== null &&
-    consent.purpose === 'SHARE_WITH_ADVISOR' &&
+    consent.type === 'SHARE_WITH_ADVISOR' &&
     consent.advisorId === advisorId &&
     consent.grantedAt <= now &&
     (consent.revokedAt === null || consent.revokedAt > now)

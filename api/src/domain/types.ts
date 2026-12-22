@@ -12,25 +12,57 @@ export type RequestStatus =
   | 'ASSESSMENT_IN_PROGRESS'
   | 'CLOSED';
 
+/** Proveedores de reservas configurables en el MVP. Lista cerrada. */
+export const BOOKING_PROVIDERS = ['GOOGLE_CALENDAR'] as const;
+export type BookingProvider = (typeof BOOKING_PROVIDERS)[number];
+
+/** Configuración de reservas del asesor. No contiene credenciales: solo un enlace público. */
+export interface BookingConfig {
+  provider: BookingProvider;
+  pageUrl: string;
+  /** Zona IANA en la que el asesor publica su disponibilidad. */
+  timezone: string;
+  /** Interruptor del propio asesor; independiente de `Advisor.status`. */
+  enabled: boolean;
+  updatedAt: Date;
+  /** `userId` autenticado que hizo el último cambio efectivo. */
+  updatedBy: string;
+}
+
 export interface Advisor {
   id: string;
   tenantId: string;
+  /** Estado en la plataforma (lo habilita FinanCore). */
   status: 'ACTIVE' | 'INACTIVE';
-  bookingProvider: string | null;
-  bookingPageUrl: string | null;
+  bookingConfig: BookingConfig | null;
   contactChannels: ('WHATSAPP' | 'EMAIL')[];
 }
 
-export interface Consent {
+/** Datos que el usuario puede autorizar a compartir. Lista cerrada. */
+export const CONSENT_SCOPES = ['assessment', 'prequalification', 'contact'] as const;
+export type ConsentScope = (typeof CONSENT_SCOPES)[number];
+
+/** Campos comunes a toda finalidad. Nada aquí depende de un asesor. */
+export interface ConsentBase {
   id: string;
   userId: string;
-  advisorId: string;
-  purpose: 'SHARE_WITH_ADVISOR' | 'MARKETING';
-  scope: string[];
+  /** Versión del texto de consentimiento que el usuario aceptó. */
   version: string;
   grantedAt: Date;
   revokedAt: Date | null;
+  revocationReason: 'USER_REQUEST' | 'SUPERSEDED' | null;
+  /** Id del consentimiento que lo reemplazó (solo si revocationReason === 'SUPERSEDED'). */
+  supersededBy: string | null;
 }
+
+export interface ShareWithAdvisorConsent extends ConsentBase {
+  type: 'SHARE_WITH_ADVISOR';
+  advisorId: string;
+  scope: ConsentScope[];
+}
+
+/** Unión discriminada por `type`: una finalidad nueva se añade como otra variante. */
+export type Consent = ShareWithAdvisorConsent;
 
 export interface ConsultationRequest {
   id: string;

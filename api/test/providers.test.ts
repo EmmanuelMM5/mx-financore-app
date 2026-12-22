@@ -1,11 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { MockCalendarProvider, MockNotificationProvider } from '../src/providers/mocks.js';
-import { loadConfig } from '../src/config.js';
+import { loadConfig, parseWebhookSecret } from '../src/config.js';
 import { newFolio } from '../src/shared/ids.js';
 import { formatInZone, isValidIanaZone, parseInstant } from '../src/shared/time.js';
+import { TEST_WEBHOOK_SECRET } from './helpers.js';
 
 describe('MockCalendarProvider', () => {
-  const calendar = new MockCalendarProvider('secret');
+  const calendar = new MockCalendarProvider(TEST_WEBHOOK_SECRET);
+
+  it('con el secreto desactivado (null) rechaza todo webhook y no puede firmar', () => {
+    const off = new MockCalendarProvider(null);
+    const body = '{}';
+    expect(off.verifyWebhook({ 'x-signature': calendar.sign(body) }, body)).toBe(false);
+    expect(() => off.sign(body)).toThrow();
+  });
+
+  it('rechaza construirse con un secreto corto o vacío', () => {
+    expect(() => new MockCalendarProvider('corto')).toThrow();
+    expect(() => new MockCalendarProvider('')).toThrow();
+    expect(() => new MockCalendarProvider(' '.repeat(40))).toThrow();
+  });
 
   it('acepta una firma válida y rechaza ausente o alterada', () => {
     const body = JSON.stringify({ providerBookingId: 'b1' });
@@ -78,5 +92,37 @@ describe('folios y configuración', () => {
     expect(() => loadConfig({})).toThrow(/AUTH_MODE/);
     expect(() => loadConfig({ AUTH_MODE: 'none' })).toThrow(/AUTH_MODE/);
     expect(loadConfig({ AUTH_MODE: 'dev' }).port).toBe(3000);
+  });
+
+  describe('secreto de webhook', () => {
+    it('ausente => null (integración desactivada), sin valor por omisión', () => {
+      expect(parseWebhookSecret({}, 'X')).toBeNull();
+      expect(loadConfig({ AUTH_MODE: 'dev' }).calendarWebhookSecret).toBeNull();
+    });
+
+    it('presente pero corto, vacío o solo espacios => error que no revela el valor', () => {
+      for (const bad of ['corto', '', ' '.repeat(40)]) {
+        expect(() => parseWebhookSecret({ X: bad }, 'X')).toThrow(/X debe tener al menos 32/);
+      }
+      let message = '';
+      try {
+        parseWebhookSecret({ X: 'valor-secreto-corto' }, 'X');
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).not.toBe('');
+      expect(message).not.toContain('valor-secreto-corto');
+    });
+
+    it('presente y suficientemente largo => se acepta', () => {
+      expect(parseWebhookSecret({ X: TEST_WEBHOOK_SECRET }, 'X')).toBe(TEST_WEBHOOK_SECRET);
+      expect(
+        loadConfig({ AUTH_MODE: 'dev', CALENDAR_WEBHOOK_SECRET: TEST_WEBHOOK_SECRET }).calendarWebhookSecret,
+      ).toBe(TEST_WEBHOOK_SECRET);
+    });
+
+    it('un secreto inválido impide arrancar', () => {
+      expect(() => loadConfig({ AUTH_MODE: 'dev', CALENDAR_WEBHOOK_SECRET: 'corto' })).toThrow(/CALENDAR_WEBHOOK_SECRET/);
+    });
   });
 });

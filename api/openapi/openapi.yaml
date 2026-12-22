@@ -35,24 +35,141 @@ paths:
   /v1/advisors/{id}/booking:
     get:
       operationId: getAdvisorBooking
-      summary: Enlace de reservas del asesor
-      description: Visible para el propio asesor o para un usuario con consentimiento vigente hacia ese asesor.
+      summary: Vista de reservas del asesor para clientes
+      description: |
+        Visible para el propio asesor o para un usuario con consentimiento vigente hacia ese
+        asesor (otro asesor recibe 403; sin consentimiento, 404). Devuelve solo una lista cerrada
+        de campos: nunca `updatedBy`, credenciales, eventos privados ni datos administrativos.
+
+        `available` significa únicamente que la configuración de reservas está habilitada y el
+        asesor está activo (`Advisor.status` y `bookingConfig.enabled` son independientes y ambos
+        deben estar activos). NO significa que existan horarios libres. Si falta la configuración,
+        está desactivada o el asesor está inactivo, `available` es `false` y el resto es `null`:
+        el cliente debe mostrar su alternativa (p. ej. contacto directo).
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: Enlace de reservas.
+          description: Vista de reservas.
           content:
             application/json:
-              schema:
-                type: object
-                required: [advisorId, bookingPageUrl]
-                properties:
-                  advisorId:
-                    type: string
-                  bookingPageUrl:
-                    type: [string, 'null']
-                    format: uri
+              schema: { $ref: '#/components/schemas/ClientBookingView' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/advisors/{id}/booking-config:
+    get:
+      operationId: getBookingConfig
+      summary: Configuración de reservas (propietario o PLATFORM_ADMIN)
+      description: |
+        Configuración completa, incluida su auditoría. Solo el asesor propietario o un usuario con
+        rol `platform_admin`. Cualquier otro rol (incluido `admin` genérico, que no tiene permisos
+        especiales), usuario común o asesor ajeno recibe 403, incluso si el id no existe. 404 si el
+        asesor no existe (solo para quien está autorizado) o aún no tiene configuración.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Configuración vigente.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingConfig' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+    put:
+      operationId: putBookingConfig
+      summary: Reemplazar la configuración de reservas
+      description: |
+        Reemplazo completo e idempotente: los cuatro campos son obligatorios y no se aceptan
+        propiedades adicionales (tokens, secretos ni `updatedAt`/`updatedBy`, que fija el servidor
+        desde el contexto autenticado y el reloj). Repetir el mismo contenido no cambia nada,
+        ni siquiera la auditoría, que refleja el último cambio efectivo.
+
+        Permisos: asesor propietario o `platform_admin`. `platform_admin` NO concede acceso a
+        cuestionarios, precalificaciones ni diagnósticos. Los administradores de despachos
+        futuros tendrán alcance limitado por organización (aún no implementado).
+
+        Validación de `pageUrl`: HTTPS, sin credenciales, sin puerto, longitud máxima 2048 y
+        hostname exacto de la lista permitida para el proveedor (candidatos para
+        `GOOGLE_CALENDAR`: `calendar.google.com`, `calendar.app.google`; formatos oficiales
+        pendientes de verificar). No se hacen peticiones externas ni se siguen redirecciones.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BookingConfigInput' }
+      responses:
+        '200':
+          description: Configuración resultante.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/BookingConfig' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+  /v1/consents:
+    post:
+      operationId: createConsent
+      summary: Otorgar un consentimiento
+      description: |
+        Otorga un consentimiento para el usuario autenticado; el usuario sale del token y nunca
+        del cuerpo. El cuerpo se discrimina por `type`: cada finalidad define sus propios campos
+        (por ejemplo, `advisorId` existe solo en `SHARE_WITH_ADVISOR`).
+
+        Repetir un consentimiento vigente idéntico (misma versión y alcance) devuelve el mismo
+        con 200. Si hay uno vigente distinto, queda revocado con `revocationReason: SUPERSEDED`
+        y se crea el nuevo (201). `version` debe ser la vigente; si no, 409.
+
+        `SUPERSEDED` solo afecta al consentimiento vigente del mismo usuario hacia el mismo
+        asesor: nunca revoca consentimientos hacia otros asesores ni de otros usuarios, ni uno
+        que el usuario ya había revocado. Las solicitudes existentes siguen vigentes mediante el
+        nuevo consentimiento, pero el `consentId` del anterior deja de servir para crear
+        solicitudes nuevas (403).
+
+        **Compatibilidad:** se pueden añadir finalidades nuevas al `oneOf` sin romper el contrato.
+        Los clientes deben tolerar valores de `type` que no conocen al leer respuestas.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateConsentRequest' }
+      responses:
+        '200':
+          description: Ya existía un consentimiento vigente equivalente.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Consent' }
+        '201':
+          description: Consentimiento creado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Consent' }
+        '400': { $ref: '#/components/responses/Problem' }
+        '401': { $ref: '#/components/responses/Problem' }
+        '403': { $ref: '#/components/responses/Problem' }
+        '404': { $ref: '#/components/responses/Problem' }
+        '409': { $ref: '#/components/responses/Problem' }
+  /v1/consents/{id}/revoke:
+    post:
+      operationId: revokeConsent
+      summary: Revocar un consentimiento propio
+      description: |
+        Idempotente: revocar uno ya revocado devuelve 200 sin cambiar `revokedAt`. Un
+        consentimiento ajeno o inexistente responde 404 para no revelar su existencia. La
+        revocación de un consentimiento es independiente de los demás: no afecta a los
+        prospectos de otros asesores.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: Consentimiento revocado.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Consent' }
         '401': { $ref: '#/components/responses/Problem' }
         '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
@@ -162,6 +279,53 @@ components:
         title: { type: string }
         status: { type: integer }
         detail: { type: string }
+    BookingProvider:
+      type: string
+      enum: [GOOGLE_CALENDAR]
+      description: Proveedores configurables en el MVP. Los proveedores mock existen solo en pruebas internas.
+    BookingConfigInput:
+      type: object
+      additionalProperties: false
+      required: [provider, pageUrl, timezone, enabled]
+      properties:
+        provider: { $ref: '#/components/schemas/BookingProvider' }
+        pageUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          pattern: '^https://[^\s]+$'
+          description: Enlace público de reservas (HTTPS, sin credenciales ni puerto, host permitido).
+        timezone:
+          type: string
+          description: Zona horaria IANA en la que el asesor publica su disponibilidad.
+          examples: [America/Mexico_City]
+        enabled:
+          type: boolean
+          description: Interruptor del asesor; independiente de `Advisor.status`.
+    BookingConfig:
+      type: object
+      required: [provider, pageUrl, timezone, enabled, updatedAt, updatedBy]
+      properties:
+        provider: { $ref: '#/components/schemas/BookingProvider' }
+        pageUrl: { type: string, format: uri }
+        timezone: { type: string }
+        enabled: { type: boolean }
+        updatedAt: { type: string, format: date-time }
+        updatedBy:
+          type: string
+          description: Usuario autenticado que hizo el último cambio efectivo.
+    ClientBookingView:
+      type: object
+      required: [advisorId, available, provider, bookingPageUrl, timezone]
+      properties:
+        advisorId: { type: string }
+        available:
+          type: boolean
+          description: Configuración habilitada y asesor activo. No implica horarios libres.
+        provider:
+          oneOf: [{ $ref: '#/components/schemas/BookingProvider' }, { type: 'null' }]
+        bookingPageUrl: { type: [string, 'null'], format: uri }
+        timezone: { type: [string, 'null'] }
     RequestStatus:
       type: string
       enum:
@@ -180,11 +344,87 @@ components:
           type: string
           description: Folio opaco de 16 caracteres; no contiene datos del usuario.
         status: { $ref: '#/components/schemas/RequestStatus' }
+    ConsentScope:
+      type: string
+      enum: [assessment, prequalification, contact]
+    ShareWithAdvisorConsentInput:
+      type: object
+      required: [type, version, advisorId, scope]
+      properties:
+        type:
+          type: string
+          const: SHARE_WITH_ADVISOR
+        version:
+          type: string
+          minLength: 1
+          description: Versión del texto que el usuario aceptó. Debe ser la vigente.
+        advisorId:
+          type: string
+          minLength: 1
+        scope:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/ConsentScope' }
+    CreateConsentRequest:
+      description: Una variante por finalidad, discriminada por `type`.
+      oneOf:
+        - $ref: '#/components/schemas/ShareWithAdvisorConsentInput'
+      discriminator:
+        propertyName: type
+        mapping:
+          SHARE_WITH_ADVISOR: '#/components/schemas/ShareWithAdvisorConsentInput'
+    ConsentBase:
+      type: object
+      required: [id, type, version, grantedAt, revokedAt, revocationReason, supersededBy]
+      properties:
+        id: { type: string }
+        type: { type: string }
+        version: { type: string }
+        grantedAt: { type: string, format: date-time }
+        revokedAt:
+          type: [string, 'null']
+          format: date-time
+        revocationReason:
+          type: [string, 'null']
+          enum: [USER_REQUEST, SUPERSEDED, null]
+        supersededBy:
+          type: [string, 'null']
+          description: Id del consentimiento que lo reemplazó.
+    ShareWithAdvisorConsent:
+      allOf:
+        - $ref: '#/components/schemas/ConsentBase'
+        - type: object
+          required: [type, advisorId, scope]
+          properties:
+            type:
+              type: string
+              const: SHARE_WITH_ADVISOR
+            advisorId: { type: string }
+            scope:
+              type: array
+              items: { $ref: '#/components/schemas/ConsentScope' }
+    Consent:
+      oneOf:
+        - $ref: '#/components/schemas/ShareWithAdvisorConsent'
+      discriminator:
+        propertyName: type
+        mapping:
+          SHARE_WITH_ADVISOR: '#/components/schemas/ShareWithAdvisorConsent'
     Prospect:
       type: object
-      required: [id, folio, status, source]
+      required: [id, folio, status, source, consentStatus]
       properties:
         id: { type: string }
         folio: { type: string }
         status: { $ref: '#/components/schemas/RequestStatus' }
         source: { type: string }
+        consentStatus:
+          type: string
+          enum: [ACTIVE, REVOKED]
+          description: |
+            Si es REVOKED, el prospecto sigue visible pero el asesor no debe recibir datos
+            compartidos (cuestionario, contacto). Vuelve a ACTIVE si el usuario consiente de nuevo.
+            Indica solo que existe un consentimiento vigente hacia este asesor; no valida el
+            alcance (`scope`). Hoy el prospecto no incluye datos compartidos. Todo endpoint
+            futuro que los devuelva debe exigir `ACTIVE` y además que `scope` cubra ese dato.

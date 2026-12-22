@@ -15,24 +15,47 @@ Base del backend: dominio, contrato OpenAPI, autorización por asesor, consentim
 
 `AUTH_MODE=dev` es obligatorio: sin él el servidor no arranca. El servidor local no siembra tokens ni datos, así que toda ruta autenticada responde 401 hasta que exista un verificador real (Firebase).
 
+## Configuración de secretos
+
+- `CALENDAR_WEBHOOK_SECRET`: **sin valor por omisión**. Ausente => integración desactivada (`config.calendarWebhookSecret === null`, y ningún webhook se considera válido). Presente con menos de 32 caracteres => el servidor no arranca; el error no incluye el valor.
+- Cualquier integración futura con webhook debe leer su secreto con `parseWebhookSecret(env, 'NOMBRE')` (`src/config.ts`) y **no registrar su ruta** si devuelve `null`.
+
 ## Estructura
 
 - `src/shared/`: reloj inyectable, IDs/folios opacos, errores (Problem Details), zonas IANA, autenticación.
-- `src/domain/`: tipos de entidades/estados, reglas de acceso, creación de solicitudes.
+- `src/domain/`: tipos de entidades/estados, reglas de acceso, consentimientos, configuración de reservas (`booking-config.ts`), creación de solicitudes.
+- `src/repositories.ts`: interfaces de persistencia (asíncronas; las operaciones atómicas están documentadas). `src/repositories/in-memory.ts`: implementación para pruebas y desarrollo.
 - `src/providers/`: contratos `CalendarProvider` y `NotificationProvider`, más mocks.
 - `src/app.ts`: rutas Fastify. `openapi/openapi.yaml`: contrato de lo implementado.
 
 ## Decisiones tomadas en FC-00
 
-- Persistencia diferida: `InMemoryStore` hasta decidir Firestore vs PostgreSQL.
+- Persistencia diferida: los servicios dependen de interfaces de repositorio; solo existe la implementación en memoria hasta decidir Firestore vs PostgreSQL. Una implementación real debe garantizar con transacciones o restricciones de unicidad las operaciones atómicas (`grantShare`, `revoke`, `create`).
+- Consentimientos (FC-00.1): `POST /v1/consents` discrimina por `type`; hoy solo `SHARE_WITH_ADVISOR`. `advisorId` pertenece a esa variante, no al modelo base. El usuario sale del token. `version` debe ser la vigente (409 si no). Cambiar versión o alcance revoca el anterior como `SUPERSEDED`. Revocar es idempotente y un consentimiento ajeno da 404.
+- Tras revocar, el prospecto sigue visible para el asesor con `consentStatus: REVOKED`; los datos compartidos futuros solo pueden devolverse con `ACTIVE`.
 - Un asesor ajeno recibe 404 (no 403) al pedir un prospecto que no es suyo, para no revelar que existe.
 - Los administradores no acceden a rutas de asesor ni a perfiles financieros.
 - Solicitud: consentimiento propio, vigente y dirigido al mismo asesor; idempotente por `Idempotency-Key`; una sola solicitud activa por usuario y asesor.
 
+## Configuración de reservas (FA-01)
+
+- `Advisor.bookingConfig` (nullable): `provider`, `pageUrl`, `timezone` IANA, `enabled`, `updatedAt`, `updatedBy`. Solo guarda un enlace público; nunca credenciales.
+- `GET` y `PUT /v1/advisors/{id}/booking-config`: solo el asesor propietario o `platform_admin`. El `PUT` es un reemplazo completo: los cuatro campos son obligatorios y cualquier propiedad extra se rechaza. `updatedAt`/`updatedBy` los fija el servidor desde el reloj y el token. Repetir el mismo contenido es un no-op que conserva la auditoría del último cambio efectivo.
+- Permisos: se deciden antes de consultar al asesor, así que usuarios, `admin` genérico y asesores ajenos reciben 403 aunque el id no exista. `platform_admin` (soporte de FinanCore) solo gestiona agenda: en las pruebas se verifica que no accede a prospectos, consentimientos ni a la vista de clientes sin consentimiento propio. El rol `admin` genérico no tiene permisos especiales; los administradores de despachos futuros tendrán alcance por organización (no hay modelo de organizaciones todavía, así que hoy cualquier `platform_admin` alcanza a cualquier asesor).
+- Validación de `pageUrl`: HTTPS, sin credenciales ni puerto, máximo 2048 caracteres, hostname exacto de `ALLOWED_BOOKING_HOSTS` (`src/domain/booking-config.ts`). No se hacen peticiones de red ni se siguen redirecciones. Se guarda la URL normalizada.
+- `GET /v1/advisors/{id}/booking` (vista para clientes, con la regla de consentimiento intacta) devuelve solo `advisorId`, `available`, `provider`, `bookingPageUrl` y `timezone`. `available` = configuración habilitada **y** asesor `ACTIVE`; no implica horarios libres. Si no, `available: false` y el resto `null`. Cambio de contrato respecto a FC-00: antes devolvía 200 con `bookingPageUrl` posiblemente nulo.
+- `GOOGLE_CALENDAR` es el único proveedor configurable. `MockCalendarProvider` sigue siendo solo para pruebas internas.
+
 ## Pendiente (no resuelto en FC-00)
+
+- **Formatos de enlace de Google Calendar sin verificar (FA-01).** `calendar.google.com` y `calendar.app.google` son candidatos del propietario del proyecto; una búsqueda en la documentación pública de Google no confirmó el formato exacto de los enlaces de páginas de citas. Hasta probarlo con una cuenta real, la lista solo valida el hostname, no la ruta. Pendiente: crear una página de citas, copiar su enlace y ajustar `ALLOWED_BOOKING_HOSTS` (y, si procede, añadir validación de ruta).
+- `platform_admin` sin alcance por asesor ni auditoría persistente más allá de `updatedAt`/`updatedBy` del último cambio; no hay historial de versiones ni control de concurrencia (gana la última escritura).
+- No hay endpoint para crear o habilitar asesores; en el servidor local no existen asesores, solo en pruebas.
 
 - Proveedor de calendario y mecanismo de evento verificable (bloquea FA-03). `MockCalendarProvider` solo simula la verificación por HMAC.
 - Verificador real de identidad (Firebase) y roles/claims.
+- Texto legal de la versión `'1'` del consentimiento: requiere revisión jurídica. Finalidades futuras (marketing, comunicaciones educativas) no implementadas.
+- No hay `GET /v1/consents` para que el usuario liste los suyos.
 - Firestore vs PostgreSQL; proveedor de correo; retención y borrado.
 - `index.html` (fuera del alcance de FC-00, no modificado) incumple PRODUCT.md: muestra un score en %, envía respuestas en la URL de `/signup`, promete devoluciones del SAT y ofrece consolidación de deudas. Debe corregirse en la historia del cuestionario inicial.
 - `/health` genera una advertencia de `operation-4xx-response` en el lint de OpenAPI; es aceptable.

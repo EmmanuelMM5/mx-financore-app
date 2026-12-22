@@ -28,7 +28,7 @@ describe('autenticación', () => {
 
 describe('solicitudes de asesoría', () => {
   it('crea la solicitud con folio opaco y es idempotente', async () => {
-    const { app, store } = setup();
+    const { app, repos } = setup();
     const first = await create(app, 'tok-a', 'k1', valid);
     expect(first.statusCode).toBe(201);
     const { folio, id } = first.json();
@@ -37,7 +37,7 @@ describe('solicitudes de asesoría', () => {
     const again = await create(app, 'tok-a', 'k1', valid);
     expect(again.statusCode).toBe(200);
     expect(again.json().id).toBe(id);
-    expect(store.requests.size).toBe(1);
+    expect(await repos.requests.listByAdvisor('adv-1')).toHaveLength(1);
   });
 
   it('rechaza un segundo intento activo con otra clave', async () => {
@@ -47,16 +47,15 @@ describe('solicitudes de asesoría', () => {
   });
 
   it('exige consentimiento propio, vigente y dirigido a ese asesor', async () => {
-    const { app, store } = setup();
+    const { app, repos } = setup();
     // consentimiento de otro usuario
     expect((await create(app, 'tok-b', 'k1', valid)).statusCode).toBe(403);
     // consentimiento dirigido a otro asesor
     expect((await create(app, 'tok-a', 'k2', { advisorId: 'adv-2', consentId: 'consent-a1' })).statusCode).toBe(403);
     // consentimiento revocado
-    const consent = store.consents.get('consent-a1')!;
-    consent.revokedAt = new Date('2027-02-15T00:00:00Z');
+    await repos.consents.revoke('consent-a1', 'user-a', new Date('2027-02-15T00:00:00Z'));
     expect((await create(app, 'tok-a', 'k3', valid)).statusCode).toBe(403);
-    expect(store.requests.size).toBe(0);
+    expect(await repos.requests.listByAdvisor('adv-1')).toHaveLength(0);
   });
 
   it('valida los campos requeridos', async () => {

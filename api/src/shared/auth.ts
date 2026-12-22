@@ -1,7 +1,12 @@
 import type { FastifyRequest } from 'fastify';
 import { forbidden, unauthorized } from './errors.js';
 
-export type Role = 'user' | 'advisor' | 'admin';
+/**
+ * `admin` es un rol genérico SIN permisos especiales (reservado para administradores futuros
+ * de despachos, que tendrán alcance limitado por organización). `platform_admin` es soporte de
+ * FinanCore: solo gestiona la configuración de agenda, nunca datos financieros.
+ */
+export type Role = 'user' | 'advisor' | 'admin' | 'platform_admin';
 
 export interface AuthContext {
   userId: string;
@@ -34,6 +39,12 @@ export async function authenticate(
   if (!match?.[1]) throw unauthorized();
   const auth = await verifier.verify(match[1]);
   if (!auth) throw unauthorized();
+  return auth;
+}
+
+/** Solo el rol `user` actúa sobre sus propios datos personales (consentimientos, solicitudes). */
+export function requireUser(auth: AuthContext): AuthContext {
+  if (auth.role !== 'user') throw forbidden();
   return auth;
 }
 

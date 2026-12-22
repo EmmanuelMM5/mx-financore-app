@@ -1,21 +1,28 @@
 import Fastify, { type FastifyInstance } from 'fastify';
-import { assertCanReadRequest, assertOwnAdvisor, hasActiveConsent } from './domain/access.js';
+import { assertCanReadRequest, assertOwnAdvisor } from './domain/access.js';
+import {
+  loadAdvisorForBookingConfig,
+  replaceBookingConfig,
+  toBookingConfigResponse,
+  toClientBookingView,
+} from './domain/booking-config.js';
+import { consentStatusFor, grantConsent, revokeConsent, toConsentResponse } from './domain/consents.js';
 import { createConsultationRequest } from './domain/requests.js';
 import type { CalendarProvider } from './providers/calendar.js';
+import type { Repositories } from './repositories.js';
 import { authenticate, requireAdvisor, type TokenVerifier } from './shared/auth.js';
 import type { Clock } from './shared/clock.js';
 import { AppError, invalidRequest, notFound } from './shared/errors.js';
-import type { InMemoryStore } from './store.js';
 
 export interface AppDeps {
-  store: InMemoryStore;
+  repos: Repositories;
   clock: Clock;
   verifier: TokenVerifier;
   calendar: CalendarProvider;
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
-  const { store, clock, verifier, calendar } = deps;
+  const { repos, clock, verifier, calendar } = deps;
   const app = Fastify({ logger: false });
 
   app.setErrorHandler((error, _request, reply) => {
@@ -40,18 +47,41 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // Enlace de reservas del asesor: solo lo ve el propio asesor o un usuario con consentimiento vigente.
   app.get<{ Params: { id: string } }>('/v1/advisors/:id/booking', async (request) => {
     const auth = await authenticate(verifier, request);
-    const advisor = store.advisors.get(request.params.id);
+    const advisor = await repos.advisors.get(request.params.id);
     if (!advisor) throw notFound();
 
     if (auth.role === 'advisor') {
       assertOwnAdvisor(auth, advisor);
     } else {
-      const allowed = [...store.consents.values()].some(
-        (c) => c.userId === auth.userId && hasActiveConsent(c, advisor.id, clock.now()),
-      );
+      const allowed = await repos.consents.findActiveShare(auth.userId, advisor.id, clock.now());
       if (!allowed) throw notFound();
     }
-    return { advisorId: advisor.id, bookingPageUrl: calendar.getBookingPage({ advisorId: advisor.id, bookingPageUrl: advisor.bookingPageUrl }) };
+    return toClientBookingView(advisor, calendar);
+  });
+
+  // Configuración de reservas: propietario o PLATFORM_ADMIN. Nunca expone datos financieros.
+  app.get<{ Params: { id: string } }>('/v1/advisors/:id/booking-config', async (request) => {
+    const auth = await authenticate(verifier, request);
+    const advisor = await loadAdvisorForBookingConfig(repos, auth, request.params.id);
+    if (!advisor.bookingConfig) throw notFound('El asesor aún no tiene configuración de reservas.');
+    return toBookingConfigResponse(advisor.bookingConfig);
+  });
+
+  app.put<{ Params: { id: string } }>('/v1/advisors/:id/booking-config', async (request) => {
+    const auth = await authenticate(verifier, request);
+    return toBookingConfigResponse(await replaceBookingConfig(repos, clock, auth, request.params.id, request.body));
+  });
+
+  // Consentimientos. El usuario sale del token, nunca del cuerpo.
+  app.post('/v1/consents', async (request, reply) => {
+    const auth = await authenticate(verifier, request);
+    const { consent, created } = await grantConsent(repos, clock, auth, request.body);
+    return reply.status(created ? 201 : 200).send(toConsentResponse(consent));
+  });
+
+  app.post<{ Params: { id: string } }>('/v1/consents/:id/revoke', async (request) => {
+    const auth = await authenticate(verifier, request);
+    return toConsentResponse(await revokeConsent(repos, clock, auth, request.params.id));
   });
 
   app.post<{ Body: { advisorId?: string; consentId?: string; source?: string } }>(
@@ -63,7 +93,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       if (typeof key !== 'string' || !advisorId || !consentId) {
         throw invalidRequest('Se requieren Idempotency-Key, advisorId y consentId.');
       }
-      const { request: created, created: isNew } = createConsultationRequest(store, clock, {
+      const { request: created, created: isNew } = await createConsultationRequest(repos, clock, {
         userId: auth.userId,
         advisorId,
         consentId,
@@ -76,18 +106,32 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get('/v1/advisor/prospects', async (request) => {
     const auth = requireAdvisor(await authenticate(verifier, request));
-    const prospects = [...store.requests.values()]
-      .filter((r) => r.advisorId === auth.advisorId)
-      .map((r) => ({ id: r.id, folio: r.opaqueFolio, status: r.status, source: r.source }));
+    const now = clock.now();
+    const found = await repos.requests.listByAdvisor(auth.advisorId);
+    const prospects = await Promise.all(
+      found.map(async (r) => ({
+        id: r.id,
+        folio: r.opaqueFolio,
+        status: r.status,
+        source: r.source,
+        consentStatus: await consentStatusFor(repos, r, now),
+      })),
+    );
     return { prospects };
   });
 
   app.get<{ Params: { id: string } }>('/v1/advisor/prospects/:id', async (request) => {
     const auth = requireAdvisor(await authenticate(verifier, request));
-    const found = store.requests.get(request.params.id);
+    const found = await repos.requests.get(request.params.id);
     if (!found) throw notFound();
     assertCanReadRequest(auth, found);
-    return { id: found.id, folio: found.opaqueFolio, status: found.status, source: found.source };
+    return {
+      id: found.id,
+      folio: found.opaqueFolio,
+      status: found.status,
+      source: found.source,
+      consentStatus: await consentStatusFor(repos, found, clock.now()),
+    };
   });
 
   return app;

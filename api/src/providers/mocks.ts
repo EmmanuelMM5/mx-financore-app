@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { MIN_WEBHOOK_SECRET_LENGTH } from '../config.js';
 import type { CalendarAdvisorRef, CalendarProvider, VerifiedBooking } from './calendar.js';
 import type { NotificationProvider, NotificationTemplate, SendResult } from './notification.js';
 
@@ -7,13 +8,19 @@ export class MockCalendarProvider implements CalendarProvider {
   readonly name = 'mock';
   private readonly bookings = new Map<string, VerifiedBooking>();
 
-  constructor(private readonly webhookSecret: string) {}
+  /** `null` = webhooks desactivados: ninguna firma se considera válida. */
+  constructor(private readonly webhookSecret: string | null) {
+    if (webhookSecret !== null && webhookSecret.trim().length < MIN_WEBHOOK_SECRET_LENGTH) {
+      throw new Error(`El secreto de webhook debe tener al menos ${MIN_WEBHOOK_SECRET_LENGTH} caracteres.`);
+    }
+  }
 
   seed(booking: VerifiedBooking): void {
     this.bookings.set(booking.providerBookingId, booking);
   }
 
   sign(rawBody: string): string {
+    if (this.webhookSecret === null) throw new Error('Webhooks desactivados: no hay secreto con el que firmar.');
     return createHmac('sha256', this.webhookSecret).update(rawBody).digest('hex');
   }
 
@@ -22,6 +29,7 @@ export class MockCalendarProvider implements CalendarProvider {
   }
 
   verifyWebhook(headers: Record<string, string | undefined>, rawBody: string): boolean {
+    if (this.webhookSecret === null) return false;
     const given = headers['x-signature'];
     if (!given) return false;
     const expected = Buffer.from(this.sign(rawBody));

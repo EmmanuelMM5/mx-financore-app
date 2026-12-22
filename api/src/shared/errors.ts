@@ -32,3 +32,11 @@ export const invalidRequest = (detail: string) =>
   new AppError(400, 'invalid-request', 'Solicitud inválida', detail);
 
 export const conflict = (detail: string) => new AppError(409, 'conflict', 'Conflicto', detail);
+
+export const outdatedConsentVersion = (current: string) =>
+  new AppError(
+    409,
+    'consent-version-outdated',
+    'Versión de consentimiento obsoleta',
+    `La versión vigente es ${current}. Muestra el texto actual al usuario antes de reintentar.`,
+  );
