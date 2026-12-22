@@ -48,6 +48,7 @@ export async function createConsultationRequest(
       source: input.source,
       status: 'REQUESTED',
       consentId: input.consentId,
+      createdAt: clock.now(),
     },
     input.idempotencyKey,
   );

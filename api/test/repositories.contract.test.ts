@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
 import {
   InMemoryAdvisorRepository,
   InMemoryConsentRepository,
@@ -10,11 +10,23 @@ import {
   InMemoryCalendarConnectionRepository,
 } from '../src/repositories/in-memory-sync.js';
 import { createInMemoryFixture } from './contract/in-memory.fixture.js';
+import { createPostgresFixture } from './contract/postgres.fixture.js';
+import { DB_TESTS_CONFIGURED, dropOwnSchemas } from './db/harness.js';
 import { CONTRACT_METHODS, repositoryContract } from './contract/repositories.contract.js';
 
 // B1.0: el contrato se ejecuta contra la implementación en memoria. En B1.1 a B1.5 se añadirá
 // la misma llamada con una fixture de PostgreSQL (omitida si falta DATABASE_URL_TEST).
 repositoryContract('en memoria', createInMemoryFixture);
+
+// B1.2: el MISMO contrato contra PostgreSQL 18 real, solo en financore_test y con esquemas
+// temporales. Únicamente los grupos de B1.2; conexiones, tokens y citas llegan en B1.3.
+// Sin PGPORT se omite con aviso (npm test sigue pasando en cualquier máquina).
+if (DB_TESTS_CONFIGURED) {
+  repositoryContract('PostgreSQL 18 (financore_test)', createPostgresFixture, {
+    groups: ['asesores', 'consentimientos', 'solicitudes'],
+  });
+  afterAll(dropOwnSchemas);
+}
 
 /** Métodos que solo existen para sembrar o inspeccionar en pruebas; no forman parte del contrato. */
 const TEST_ONLY = new Set(['seed', 'snapshot', 'remove', 'all', 'seedLegacy', 'activeShare' /* auxiliar privado */]);

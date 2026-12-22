@@ -8,7 +8,7 @@ import type {
   LinkedAppointment,
   UnmatchedAppointment,
 } from '../../src/domain/types.js';
-import type { Repositories } from '../../src/repositories.js';
+import { ConsentInvariantError, type Repositories } from '../../src/repositories.js';
 
 /**
  * Contrato compartido de los repositorios (FA-03 B1.0).
@@ -90,6 +90,7 @@ const requestOf = (userId: string, advisorId: string, consentId: string, patch: 
   source: 'contract-test',
   status: 'REQUESTED',
   consentId,
+  createdAt: T0,
   ...patch,
 });
 
@@ -182,7 +183,27 @@ function instrument(repos: Repositories, called: Set<string>): Repositories {
   };
 }
 
-export function repositoryContract(name: string, create: () => Promise<ContractFixture>): void {
+export type ContractGroup = 'asesores' | 'consentimientos' | 'solicitudes' | 'conexiones' | 'bookingTokens' | 'appointments';
+export const ALL_GROUPS: readonly ContractGroup[] = ['asesores', 'consentimientos', 'solicitudes', 'conexiones', 'bookingTokens', 'appointments'];
+
+/** Métodos que ejerce cada grupo; la guarda de cobertura solo exige los de los grupos ejecutados. */
+const GROUP_METHODS: Record<ContractGroup, string> = {
+  asesores: 'advisors.',
+  consentimientos: 'consents.',
+  solicitudes: 'requests.',
+  conexiones: 'connections.',
+  bookingTokens: 'bookingTokens.',
+  appointments: 'appointments.',
+};
+
+export interface ContractOptions {
+  /** Grupos a ejecutar. Por omisión, todos. PostgreSQL ejecuta solo los de B1.2 hasta B1.3. */
+  groups?: readonly ContractGroup[];
+}
+
+export function repositoryContract(name: string, create: () => Promise<ContractFixture>, options: ContractOptions = {}): void {
+  const groups = new Set<ContractGroup>(options.groups ?? ALL_GROUPS);
+  const only = (g: ContractGroup) => (groups.has(g) ? describe : describe.skip);
   describe(`contrato de repositorios: ${name}`, () => {
     const called = new Set<string>();
 
@@ -205,7 +226,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     }
 
     // ---------------------------------------------------------------- asesores
-    describe('asesores', () => {
+    only('asesores')('asesores', () => {
       it('get: inexistente => undefined', async () => {
         const { repos, fixture } = await world();
         expect(await repos.advisors.get('no-existe')).toBeUndefined();
@@ -245,7 +266,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     });
 
     // ---------------------------------------------------------- consentimientos
-    describe('consentimientos', () => {
+    only('consentimientos')('consentimientos', () => {
       it('grantShare: primero created; mismo alcance y versión => existing con el mismo id', async () => {
         const { repos, fixture } = await world();
         const first = await repos.consents.grantShare(consentOf('u-1', 'adv-1'), T0);
@@ -266,6 +287,31 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         expect(old).toMatchObject({ revocationReason: 'SUPERSEDED', supersededBy: next.consent.id });
         expect(old?.revokedAt).toEqual(at(MIN));
         expect((await repos.consents.findActiveShare('u-1', 'adv-1', at(2 * MIN)))?.id).toBe(next.consent.id);
+        await fixture.dispose();
+      });
+
+      it('grantShare: grantedAt futuro => ConsentInvariantError sin datos, no guarda nada y no altera el vigente', async () => {
+        const { repos, fixture } = await world();
+        const current = await repos.consents.grantShare(consentOf('u-1', 'adv-1'), T0);
+        const future = consentOf('u-1', 'adv-1', { id: 'consent-futuro-secreto', scope: ['assessment', 'contact'], grantedAt: at(MIN) });
+        const error = await repos.consents.grantShare(future, T0).then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(error).toBeInstanceOf(ConsentInvariantError);
+        // El error no lleva ids, usuario ni valores.
+        const text = JSON.stringify({ m: (error as Error).message, n: (error as Error).name, s: String((error as Error).stack ?? '').split('\n')[0] });
+        expect(text).not.toMatch(/consent-futuro-secreto|u-1|adv-1/);
+        expect(await repos.consents.get('consent-futuro-secreto')).toBeUndefined();
+        expect((await repos.consents.get(current.consent.id))?.revokedAt).toBeNull();
+        expect((await repos.consents.findActiveShare('u-1', 'adv-1', at(2 * MIN)))?.id).toBe(current.consent.id);
+        await fixture.dispose();
+      });
+
+      it('grantShare: grantedAt igual a now es válido; un milisegundo en el futuro no', async () => {
+        const { repos, fixture } = await world();
+        expect((await repos.consents.grantShare(consentOf('u-1', 'adv-1', { grantedAt: T0 }), T0)).outcome).toBe('created');
+        await expect(repos.consents.grantShare(consentOf('u-2', 'adv-1', { grantedAt: at(1) }), T0)).rejects.toBeInstanceOf(ConsentInvariantError);
         await fixture.dispose();
       });
 
@@ -332,7 +378,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     });
 
     // --------------------------------------------------------------- solicitudes
-    describe('solicitudes e idempotencia', () => {
+    only('solicitudes')('solicitudes e idempotencia', () => {
       it('create: created; get y listByAdvisor la devuelven, aisladas por asesor', async () => {
         const { repos, fixture, newRequest } = await world();
         const r1 = await newRequest('u-1', 'adv-1');
@@ -341,6 +387,55 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         expect(await repos.requests.get('no-existe')).toBeUndefined();
         expect((await repos.requests.listByAdvisor('adv-1')).map((r) => r.id)).toEqual([r1.id]);
         expect(await repos.requests.listByAdvisor('adv-vacio')).toEqual([]);
+        await fixture.dispose();
+      });
+
+      it('createdAt: se conserva exacto (milisegundos), no cambia con transition y se devuelve igual en get y list', async () => {
+        const { repos, fixture } = await world();
+        const created = at(1234);
+        const r = await (async () => {
+          const { consent } = await repos.consents.grantShare(consentOf('u-1', 'adv-1'), T0);
+          const res = await repos.requests.create(requestOf('u-1', 'adv-1', consent.id, { createdAt: created }), 'k-created');
+          if (res.kind !== 'created') throw new Error('no creada');
+          return res.request;
+        })();
+        expect(r.createdAt).toEqual(created);
+        expect((await repos.requests.get(r.id))?.createdAt).toEqual(created);
+        const moved = await repos.requests.transition(r.id, ['REQUESTED'], 'CONTACT_PENDING');
+        expect(moved?.createdAt).toEqual(created);
+        expect((await repos.requests.listByAdvisor('adv-1'))[0]?.createdAt).toEqual(created);
+        await fixture.dispose();
+      });
+
+      it('listByAdvisor: createdAt DESC, desempata por id DESC, estable y aislado por asesor', async () => {
+        const { repos, fixture } = await world();
+        const mk = async (user: string, adv: string, id: string, createdAt: Date) => {
+          const { consent } = await repos.consents.grantShare(consentOf(user, adv), T0);
+          const res = await repos.requests.create(requestOf(user, adv, consent.id, { id, createdAt }), uid('k'));
+          if (res.kind !== 'created') throw new Error('no creada');
+        };
+        // Insertadas en desorden a propósito: el orden no puede ser el de inserción.
+        await mk('u-1', 'adv-1', 'req-b', at(2 * MIN));
+        await mk('u-2', 'adv-1', 'req-a', at(3 * MIN));
+        await mk('u-3', 'adv-1', 'req-c', at(MIN));
+        await mk('u-4', 'adv-1', 'req-z', at(2 * MIN)); // mismo instante que req-b: gana el id mayor
+        await mk('u-5', 'adv-2', 'req-x', at(9 * MIN));
+        const ids = (await repos.requests.listByAdvisor('adv-1')).map((r) => r.id);
+        expect(ids).toEqual(['req-a', 'req-z', 'req-b', 'req-c']);
+        expect((await repos.requests.listByAdvisor('adv-1')).map((r) => r.id)).toEqual(ids);
+        expect((await repos.requests.listByAdvisor('adv-2')).map((r) => r.id)).toEqual(['req-x']);
+        await fixture.dispose();
+      });
+
+      it('replayed devuelve la solicitud ORIGINAL con su createdAt original, aunque el reintento traiga otra fecha', async () => {
+        const { repos, fixture } = await world();
+        const { consent } = await repos.consents.grantShare(consentOf('u-1', 'adv-1'), T0);
+        const first = await repos.requests.create(requestOf('u-1', 'adv-1', consent.id, { createdAt: at(MIN) }), 'k-fecha');
+        const replay = await repos.requests.create(requestOf('u-1', 'adv-1', consent.id, { createdAt: at(99 * MIN) }), 'k-fecha');
+        expect(replay.kind).toBe('replayed');
+        if (first.kind !== 'created' || replay.kind !== 'replayed') throw new Error('inesperado');
+        expect(replay.request.createdAt).toEqual(at(MIN));
+        expect((await repos.requests.get(first.request.id))?.createdAt).toEqual(at(MIN));
         await fixture.dispose();
       });
 
@@ -438,7 +533,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     });
 
     // --------------------------------------------------------------- conexiones
-    describe('conexiones, arrendamiento y fencing', () => {
+    only('conexiones')('conexiones, arrendamiento y fencing', () => {
       it('get: inexistente => undefined; acquireLease sin conexión => undefined', async () => {
         const { repos, fixture } = await world();
         expect(await repos.connections.get('adv-sin-conexion')).toBeUndefined();
@@ -552,7 +647,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     });
 
     // ------------------------------------------------------------------- tokens
-    describe('bookingTokens', () => {
+    only('bookingTokens')('bookingTokens', () => {
       it('issue + findByHash: acotada al asesor; devuelve el estado guardado', async () => {
         const { repos, fixture, newRequest } = await world();
         const r = await newRequest('u-1', 'adv-1');
@@ -674,7 +769,7 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
     });
 
     // -------------------------------------------------------------------- citas
-    describe('appointments', () => {
+    only('appointments')('appointments', () => {
       it('save: inserta; repetir la misma pareja (asesor, proveedor, id) => conflict', async () => {
         const { repos, fixture, newRequest } = await world();
         const r = await newRequest('u-1', 'adv-1');
@@ -839,7 +934,8 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
 
     // --------------------------------------------------------------- cobertura
     it('cobertura: el contrato ejerció todos los métodos de todas las interfaces', () => {
-      const missing = CONTRACT_METHODS.filter((m) => !called.has(m));
+      const wanted = [...groups].map((g) => GROUP_METHODS[g]);
+      const missing = CONTRACT_METHODS.filter((m) => wanted.some((p) => m.startsWith(p)) && !called.has(m));
       expect(missing).toEqual([]);
     });
   });

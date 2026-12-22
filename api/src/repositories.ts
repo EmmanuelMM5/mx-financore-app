@@ -33,6 +33,14 @@ export interface AdvisorRepository {
 
 export type GrantOutcome = 'created' | 'existing';
 
+/** `grantedAt` posterior a «ahora»: viola la invariante del consentimiento. No lleva datos ni ids. */
+export class ConsentInvariantError extends Error {
+  constructor() {
+    super('Consentimiento con fecha de aceptación futura.');
+    this.name = 'ConsentInvariantError';
+  }
+}
+
 export interface ConsentRepository {
   get(id: string): Promise<Consent | undefined>;
 
@@ -42,7 +50,8 @@ export interface ConsentRepository {
   /**
    * Atómica. Si ya hay uno vigente con la misma versión y el mismo alcance, lo devuelve
    * (`existing`). Si hay uno vigente distinto (otra versión u otro alcance), lo revoca como
-   * SUPERSEDED y guarda el nuevo (`created`).
+   * SUPERSEDED y guarda el nuevo (`created`). Rechaza con `ConsentInvariantError` un
+   * `grantedAt` posterior a `now`: nunca lo ajusta ni guarda nada.
    */
   grantShare(consent: Consent, now: Date): Promise<{ consent: Consent; outcome: GrantOutcome }>;
 

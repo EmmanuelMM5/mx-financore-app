@@ -131,6 +131,8 @@ Los siguientes puntos **cambian el dominio o sus interfaces** y por eso se prese
 
 Entregas: B1.1 entorno local y migraciones; B1.2 asesores, consentimientos y solicitudes; B1.3 conexiones (con generación), tokens y citas (más `transaction`); B1.4 arranque y `backfill` explícito; B1.5 concurrencia real y recuperación ante fallos; B1.6 documentación y guía de despliegue.
 
+**B1.2 (implementado, sin confirmar en Git):** adaptadores PostgreSQL de asesores, consentimientos y solicitudes (`src/repositories/postgres/`), fábrica del pool (`src/db/pool.ts`, misma guardia que las migraciones) y migración `0002` (`consultation_requests.created_at`, NOT NULL sin valor por omisión, generado por el servidor). `listByAdvisor` ordena por `created_at DESC, id DESC`. `grantShare` rechaza `grantedAt` futuro con `ConsentInvariantError` (cierra la divergencia memoria/PostgreSQL). El contrato B1.0 corre contra memoria y PostgreSQL por grupos (asesores, consentimientos, solicitudes). `main.ts` sigue usando memoria hasta B1.4. El alta de asesores queda fuera: la gestionará `PLATFORM_ADMIN` más adelante. `0002` está aplicada solo en esquemas temporales de `financore_test`; `financore_dev` sigue en `0001` hasta autorización explícita.
+
 ## 9. Estrategia de implementación
 FC-00: estructura, dominio, OpenAPI, mocks y tests. Luego FA-01/02; resolver factibilidad de FA-03 antes de notificaciones. Después FA-04–07, FA-08–10, y FA-11. PR pequeños, revisión de diffs, pruebas y aprobación antes de despliegue.
 

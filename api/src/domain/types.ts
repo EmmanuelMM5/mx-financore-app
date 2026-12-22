@@ -72,6 +72,8 @@ export interface ConsultationRequest {
   source: string;
   status: RequestStatus;
   consentId: string;
+  /** Lo fija el servidor con su reloj al crear la solicitud; nunca llega del cliente y no cambia. */
+  createdAt: Date;
 }
 
 /** Estado observado en el proveedor de calendario (no es un estado de FinanCore). */

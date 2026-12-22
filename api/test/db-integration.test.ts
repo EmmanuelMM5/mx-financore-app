@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
@@ -45,6 +46,9 @@ const TABLES = [
 ];
 
 const real = (): Migration[] => loadMigrations(MIGRATIONS_DIR);
+/** Versiones de las migraciones reales, en orden. Las sintéticas de las pruebas siguen a la última. */
+const REAL_VERSIONS = (): number[] => real().map((m) => m.version);
+const NEXT = (k = 1): number => Math.max(...REAL_VERSIONS()) + k;
 const mk = (version: number, name: string, sql: string): Migration => ({ version, name, sql, checksum: checksumOf(sql) });
 
 /** Esquema nuevo con 0001 aplicado, en una conexión dedicada ya con search_path fijo. */
@@ -95,12 +99,12 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones reales', () => {
     const db = await connect();
     expect(await schemaExists(db, schema)).toBe(false);
     const result = await applyMigrations(db, real(), schema);
-    expect(result.appliedNow).toEqual([1]);
+    expect(result.appliedNow).toEqual(REAL_VERSIONS());
     expect(await tablesIn(db, schema)).toEqual(TABLES);
     const stray = await db.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname = 'public' AND tablename = ANY($1)", [TABLES]);
     expect(stray.rows[0]?.n).toBe(0);
     const row = await db.query(`SELECT version, name, checksum FROM "${schema}".schema_migrations`);
-    expect(row.rows).toEqual([{ version: 1, name: 'init', checksum: real()[0]?.checksum }]);
+    expect(row.rows).toEqual(real().map((m) => ({ version: m.version, name: m.name, checksum: m.checksum })));
   });
 
   it('idempotente: repetir no cambia nada y no vuelve a crear', async () => {
@@ -123,20 +127,20 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones reales', () => {
     expect(await lockIsFree(migrationLockKey(schema))).toBe(true);
   });
 
-  it('rollback: una migración que falla a mitad no deja ni su tabla ni su fila; la 0001 queda; sin fugas en el error', async () => {
+  it('rollback: una migración que falla a mitad no deja ni su tabla ni su fila; las reales quedan; sin fugas en el error', async () => {
     const { schema, db } = await migratedSchema();
-    const broken = mk(2, 'rota', `CREATE TABLE zz_parcial (x int);\nINSERT INTO zz_parcial VALUES (1);\nSELECT 1/0 AS "${SECRET_MARK}";`);
+    const broken = mk(NEXT(), 'rota', `CREATE TABLE zz_parcial (x int);\nINSERT INTO zz_parcial VALUES (1);\nSELECT 1/0 AS "${SECRET_MARK}";`);
     const error = await applyMigrations(db, [...real(), broken], schema).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(MigrationError);
-    expect((error as Error).message).toBe('Migración 0002: error de base de datos (SQLSTATE 22012).');
+    expect((error as Error).message).toBe(`Migración ${String(NEXT()).padStart(4, '0')}: error de base de datos (SQLSTATE 22012).`);
     expect((error as Error).message).not.toContain(SECRET_MARK);
     expect(await tablesIn(db, schema)).not.toContain('zz_parcial');
     const rows = await db.query(`SELECT version FROM "${schema}".schema_migrations ORDER BY version`);
-    expect(rows.rows.map((r) => r.version)).toEqual([1]);
+    expect(rows.rows.map((r) => r.version)).toEqual(REAL_VERSIONS());
     expect(await lockIsFree(migrationLockKey(schema))).toBe(true);
     // Tras corregirla, la misma conexión puede aplicar la versión buena.
-    const fixed = mk(2, 'rota', 'CREATE TABLE zz_ok (x int);');
-    expect((await applyMigrations(db, [...real(), fixed], schema)).appliedNow).toEqual([2]);
+    const fixed = mk(NEXT(), 'rota', 'CREATE TABLE zz_ok (x int);');
+    expect((await applyMigrations(db, [...real(), fixed], schema)).appliedNow).toEqual([NEXT()]);
   });
 
   it('simulación real: no crea el esquema ni escribe; después de aplicar no queda nada pendiente', async () => {
@@ -144,13 +148,13 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones reales', () => {
     const db = await connect();
     const plan = await planMigrations(db, real(), schema);
     expect(plan).toMatchObject({ schema, schemaExists: false, canCreate: true });
-    expect(plan.pending.map((p) => p.version)).toEqual([1]);
+    expect(plan.pending.map((p) => p.version)).toEqual(REAL_VERSIONS());
     expect(plan.pending[0]?.objects).toContain('table appointments');
     expect(await schemaExists(db, schema)).toBe(false);
     await applyMigrations(db, real(), schema);
     const after = await planMigrations(db, real(), schema);
     expect(after.pending).toEqual([]);
-    expect(after.applied.map((a) => a.version)).toEqual([1]);
+    expect(after.applied.map((a) => a.version)).toEqual(REAL_VERSIONS());
   });
 
   it('la simulación es de solo lectura incluso si se intenta escribir en su transacción', async () => {
@@ -170,21 +174,21 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones concurrentes y bloqueos', () 
     const clients = await Promise.all([connect(), connect(), connect(), connect()]);
     const results = await Promise.all(clients.map((c) => applyMigrations(c, real(), schema)));
     const applied = results.flatMap((r) => r.appliedNow);
-    expect(applied).toEqual([1]);
+    expect(applied.sort((a, b) => a - b)).toEqual(REAL_VERSIONS());
     const check = clients[0] as pg.Client;
     const rows = await check.query(`SELECT count(*)::int AS n FROM "${schema}".schema_migrations`);
-    expect(rows.rows[0]?.n).toBe(1);
+    expect(rows.rows[0]?.n).toBe(REAL_VERSIONS().length);
     expect(await lockIsFree(migrationLockKey(schema))).toBe(true);
   });
 
   it('dos migraciones nuevas en carrera: orden y unicidad se conservan', async () => {
     const schema = newTempSchema();
-    const migrations = [...real(), mk(2, 'extra_a', 'CREATE TABLE extra_a (x int);'), mk(3, 'extra_b', 'CREATE TABLE extra_b (x int);')];
+    const migrations = [...real(), mk(NEXT(1), 'extra_a', 'CREATE TABLE extra_a (x int);'), mk(NEXT(2), 'extra_b', 'CREATE TABLE extra_b (x int);')];
     const clients = await Promise.all([connect(), connect(), connect()]);
     const results = await Promise.all(clients.map((c) => applyMigrations(c, migrations, schema)));
-    expect(results.flatMap((r) => r.appliedNow).sort()).toEqual([1, 2, 3]);
+    expect(results.flatMap((r) => r.appliedNow).sort((a, b) => a - b)).toEqual([...REAL_VERSIONS(), NEXT(1), NEXT(2)]);
     const rows = await (clients[0] as pg.Client).query(`SELECT version FROM "${schema}".schema_migrations ORDER BY version`);
-    expect(rows.rows.map((r) => r.version)).toEqual([1, 2, 3]);
+    expect(rows.rows.map((r) => r.version)).toEqual([...REAL_VERSIONS(), NEXT(1), NEXT(2)]);
   });
 
   it('el bloqueo está en la misma conexión: un ejecutor espera mientras otro lo retiene y avanza al liberarlo', async () => {
@@ -204,7 +208,7 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones concurrentes y bloqueos', () 
     expect(waiting.rows[0]?.n).toBeGreaterThanOrEqual(1);
     expect(await schemaExists(holder, schema)).toBe(false);
     await holder.query('SELECT pg_advisory_unlock($1::bigint)', [key]);
-    expect((await run).appliedNow).toEqual([1]);
+    expect((await run).appliedNow).toEqual(REAL_VERSIONS());
   });
 
   it('si el titular del bloqueo muere (conexión terminada), el bloqueo se libera y el ejecutor continúa', async () => {
@@ -219,7 +223,7 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones concurrentes y bloqueos', () 
     await new Promise((resolve) => setTimeout(resolve, 400));
     const killed = await killer.query('SELECT pg_terminate_backend($1) AS ok', [pid]);
     expect(killed.rows[0]?.ok).toBe(true);
-    expect((await run).appliedNow).toEqual([1]);
+    expect((await run).appliedNow).toEqual(REAL_VERSIONS());
   });
 
   it('el bloqueo se libera tras éxito: otra conexión lo obtiene de inmediato', async () => {
@@ -234,7 +238,7 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones concurrentes y bloqueos', () 
     const holder = await connect();
     await holder.query('SELECT pg_advisory_lock($1::bigint)', [migrationLockKey(a)]);
     const runner = await connect();
-    expect((await applyMigrations(runner, real(), b)).appliedNow).toEqual([1]);
+    expect((await applyMigrations(runner, real(), b)).appliedNow).toEqual(REAL_VERSIONS());
     await holder.query('SELECT pg_advisory_unlock($1::bigint)', [migrationLockKey(a)]);
   });
 });
@@ -276,7 +280,7 @@ const consent = (db: pg.Client, id: string, user: string, adv: string, revoked =
   );
 const request = (db: pg.Client, id: string, user: string, adv: string, consentId: string, status = 'REQUESTED') =>
   db.query(
-    'INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+    'INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, now())',
     [id, `FOLIO-${id}`, user, adv, 'web', status, consentId],
   );
 const token = (db: pg.Client, id: string, req: string, user: string, adv: string, hash: string, status = 'ACTIVE') =>
@@ -349,14 +353,14 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('integridad: CHECK, claves foráneas e ín
     await consent(db, 'c1', 'user-a', 'adv-1');
     await consent(db, 'c2', 'user-a', 'adv-2');
     await request(db, 'r1', 'user-a', 'adv-1', 'c1');
-    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r2','F2','user-a','adv-1','web','CONTACT_PENDING','c1')")).toEqual({ code: '23505', constraint: 'consultation_requests_one_open_per_user_advisor' });
-    await ok(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r3','F3','user-a','adv-2','web','REQUESTED','c2')");
+    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r2','F2','user-a','adv-1','web','CONTACT_PENDING','c1', now())")).toEqual({ code: '23505', constraint: 'consultation_requests_one_open_per_user_advisor' });
+    await ok(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r3','F3','user-a','adv-2','web','REQUESTED','c2', now())");
     await db.query("UPDATE consultation_requests SET status = 'CLOSED' WHERE id = 'r1'");
-    await ok(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r4','F4','user-a','adv-1','web','REQUESTED','c1')");
-    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r5','F4','user-z','adv-1','web','REQUESTED','c1')")).toEqual({ code: '23505', constraint: 'consultation_requests_folio_unique' });
-    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r6','F6','user-y','adv-1','web','RARO','c1')")).toEqual({ code: '23514', constraint: 'consultation_requests_status_valid' });
-    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r7','F7','user-y','adv-1','web','REQUESTED','sin-consent')")).toMatchObject({ code: '23503' });
-    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r8','F8','user-y','nadie','web','REQUESTED','c1')")).toMatchObject({ code: '23503' });
+    await ok(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r4','F4','user-a','adv-1','web','REQUESTED','c1', now())");
+    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r5','F4','user-z','adv-1','web','REQUESTED','c1', now())")).toEqual({ code: '23505', constraint: 'consultation_requests_folio_unique' });
+    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r6','F6','user-y','adv-1','web','RARO','c1', now())")).toEqual({ code: '23514', constraint: 'consultation_requests_status_valid' });
+    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r7','F7','user-y','adv-1','web','REQUESTED','sin-consent', now())")).toMatchObject({ code: '23503' });
+    expect(await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r8','F8','user-y','nadie','web','REQUESTED','c1', now())")).toMatchObject({ code: '23503' });
   });
 
   it('idempotencia: clave primaria (usuario, clave) y clave foránea a la solicitud', async () => {
@@ -505,7 +509,7 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('concurrencia real sobre las restricciones
 
   it('seis solicitudes abiertas simultáneas para el mismo usuario y asesor: gana una', async () => {
     const r = await race((c, i) =>
-      c.query("INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ($1,$2,'user-q','adv-1','web','CONTACT_PENDING','c1')", [`rr-${i}`, `FR-${i}`]),
+      c.query("INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ($1,$2,'user-q','adv-1','web','CONTACT_PENDING','c1', now())", [`rr-${i}`, `FR-${i}`]),
     );
     expect(r.winners).toBe(1);
     expect(new Set(r.codes)).toEqual(new Set(['23505']));
@@ -571,18 +575,21 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('concurrencia real sobre las restricciones
 });
 
 // ---------------------------------------------------------------------------------------------
-// Divergencia señalada por el responsable: un consentimiento con grantedAt futuro.
-describe.skipIf(!DB_TESTS_CONFIGURED)('divergencia: consentimiento con grantedAt futuro (memoria frente a PostgreSQL)', () => {
+// grantedAt futuro (B1.2). Decisión de dominio: grantedAt es el momento real de aceptación, lo fija el
+// servidor y nunca puede ser futuro. La invariante la hace cumplir el REPOSITORIO (memoria y PostgreSQL,
+// contrato B1.0, caso 'grantShare rechaza grantedAt futuro'). El SQL crudo de abajo sigue admitiéndolo a
+// propósito: no hay CHECK contra el reloj de la base (las pruebas usan un reloj fijo), así que NINGUNA
+// ruta de código debe insertar en `consents` sin pasar por `grantShare`.
+describe.skipIf(!DB_TESTS_CONFIGURED)('grantedAt futuro: la invariante la aplica el repositorio, no la base', () => {
   afterAll(dropOwnSchemas);
 
-  it('PostgreSQL lo trata como vigente (revoked_at IS NULL) aunque grantedAt sea posterior a "ahora"', async () => {
+  it('SQL crudo: el único parcial usa revoked_at IS NULL, así que una fila con grantedAt futuro bloquea otra (por eso el repositorio la rechaza antes)', async () => {
     const { db } = await migratedSchema();
     await advisor(db, 'adv-1');
     await db.query(
       "INSERT INTO consents (id, type, user_id, advisor_id, scope, version, granted_at) VALUES ('futuro','SHARE_WITH_ADVISOR','user-a','adv-1','{contact}','1','2099-01-01T00:00:00Z')",
     );
-    // En memoria, `findActiveShare` lo ignora (grantedAt > now) y un segundo consentimiento se insertaría;
-    // aquí el único parcial lo rechaza. Es la divergencia: NO cambia ninguna regla del dominio.
+    // Sin la guarda del repositorio, memoria y PostgreSQL divergirían aquí; con ella, esta fila no se crea.
     const second = await db
       .query("INSERT INTO consents (id, type, user_id, advisor_id, scope, version, granted_at) VALUES ('ahora','SHARE_WITH_ADVISOR','user-a','adv-1','{contact}','1',$1)", [T0])
       .catch((e: { code?: string; constraint?: string }) => e);
@@ -595,5 +602,90 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('divergencia: consentimiento con grantedAt
     const source = readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/domain/consents.ts'), 'utf8');
     expect(source).toMatch(/grantedAt:\s*now/);
     expect(source).not.toMatch(/grantedAt:\s*(new Date\(|body|input\.)/);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// 0002: created_at de las solicitudes (B1.2).
+describe('0002_requests_created_at: análisis estático', () => {
+  const sql = readFileSync(path.join(MIGRATIONS_DIR, '0002_requests_created_at.sql'), 'utf8').replace(/--.*$/gm, '');
+
+  it('añade created_at timestamptz NOT NULL, sin valor por omisión ni now() de la base', () => {
+    expect(sql).toMatch(/ADD COLUMN created_at timestamptz NOT NULL\s*;/);
+    expect(sql).not.toMatch(/DEFAULT/i);
+    expect(sql).not.toMatch(/now\s*\(/i);
+  });
+
+  it('crea el índice del orden de listByAdvisor (advisor_id, created_at DESC, id DESC) y no elimina nada', () => {
+    expect(sql).toMatch(/CREATE INDEX consultation_requests_by_advisor_recent\s+ON consultation_requests \(advisor_id, created_at DESC, id DESC\)/);
+    expect(sql).not.toMatch(/\bDROP\b|\bTRUNCATE\b|\bDELETE\b/i);
+  });
+});
+
+describe.skipIf(!DB_TESTS_CONFIGURED)('0002_requests_created_at: PostgreSQL 18 real', () => {
+  afterAll(dropOwnSchemas);
+
+  const only = (v: number): Migration[] => real().filter((m) => m.version <= v);
+
+  it('aplica sobre una base vacía con 0001 y deja created_at NOT NULL y el índice', async () => {
+    const schema = newTempSchema();
+    const db = await connect();
+    await applyMigrations(db, only(1), schema);
+    const second = await applyMigrations(db, only(2), schema);
+    expect(second.appliedNow).toEqual([2]);
+    const col = await db.query(
+      "SELECT data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'consultation_requests' AND column_name = 'created_at'",
+      [schema],
+    );
+    expect(col.rows).toEqual([{ data_type: 'timestamp with time zone', is_nullable: 'NO', column_default: null }]);
+    const idx = await db.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'consultation_requests_by_advisor_recent'", [schema]);
+    expect(idx.rows[0]?.indexdef).toMatch(/\(advisor_id, created_at DESC, id DESC\)/);
+  });
+
+  it('con filas heredadas FALLA en voz alta y se revierte completa: 0001 queda, sin columna, sin fila de 0002, error sin datos', async () => {
+    const schema = newTempSchema();
+    const db = await connect();
+    await applyMigrations(db, only(1), schema);
+    await advisor(db, 'adv-1');
+    await consent(db, 'c1', 'user-a', 'adv-1');
+    await db.query(
+      "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r1', '" +
+        SECRET_MARK +
+        "', 'user-a', 'adv-1', 'web', 'REQUESTED', 'c1')",
+    );
+    const error = await applyMigrations(db, only(2), schema).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(MigrationError);
+    expect((error as Error).message).toBe('Migración 0002: error de base de datos (SQLSTATE 23502).');
+    expect((error as Error).message).not.toContain(SECRET_MARK);
+    const versions = await db.query('SELECT version FROM schema_migrations ORDER BY version');
+    expect(versions.rows.map((r) => r.version)).toEqual([1]);
+    const col = await db.query("SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'consultation_requests' AND column_name = 'created_at'", [schema]);
+    expect(col.rowCount).toBe(0);
+    const rows = await db.query('SELECT count(*)::int AS n FROM consultation_requests');
+    expect(rows.rows[0]?.n).toBe(1);
+    expect(await lockIsFree(migrationLockKey(schema))).toBe(true);
+  });
+
+  it('con todas las migraciones: un INSERT sin created_at se rechaza (23502); con created_at entra y conserva el instante', async () => {
+    const { db } = await migratedSchema();
+    await advisor(db, 'adv-1');
+    await consent(db, 'c1', 'user-a', 'adv-1');
+    await db.query('BEGIN');
+    expect(
+      await violation(db, "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id) VALUES ('r1','F1','user-a','adv-1','web','REQUESTED','c1')"),
+    ).toMatchObject({ code: '23502' });
+    await db.query('ROLLBACK');
+    await db.query(
+      "INSERT INTO consultation_requests (id, opaque_folio, user_id, advisor_id, source, status, consent_id, created_at) VALUES ('r1','F1','user-a','adv-1','web','REQUESTED','c1',$1)",
+      [new Date(T0)],
+    );
+    const row = await db.query('SELECT created_at FROM consultation_requests WHERE id = $1', ['r1']);
+    expect((row.rows[0]?.created_at as Date).getTime()).toBe(new Date(T0).getTime());
+  });
+
+  it('el índice del orden de listByAdvisor existe en el esquema migrado', async () => {
+    const { db, schema } = await migratedSchema();
+    const idx = await db.query("SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = 'consultation_requests_by_advisor_recent'", [schema]);
+    expect(idx.rowCount).toBe(1);
   });
 });

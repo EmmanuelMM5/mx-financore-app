@@ -7,6 +7,7 @@ import type {
   GrantOutcome,
   Repositories,
 } from '../repositories.js';
+import { ConsentInvariantError } from '../repositories.js';
 import {
   InMemoryAppointmentRepository,
   InMemoryBookingTokenRepository,
@@ -66,6 +67,8 @@ export class InMemoryConsentRepository implements ConsentRepository {
   }
 
   async grantShare(consent: Consent, now: Date): Promise<{ consent: Consent; outcome: GrantOutcome }> {
+    // grantedAt es el momento real de aceptación (reloj del servidor): una fecha futura se rechaza, nunca se ajusta.
+    if (consent.grantedAt.getTime() > now.getTime()) throw new ConsentInvariantError();
     const current = this.activeShare(consent.userId, consent.advisorId, now);
     if (current && current.version === consent.version && sameScope(current.scope, consent.scope)) {
       return { consent: copy(current), outcome: 'existing' };
@@ -107,7 +110,11 @@ export class InMemoryConsultationRequestRepository implements ConsultationReques
   }
 
   async listByAdvisor(advisorId: string): Promise<ConsultationRequest[]> {
-    return [...this.items.values()].filter((r) => r.advisorId === advisorId).map(copy);
+    // Orden estable: createdAt DESC e id DESC (igual que PostgreSQL).
+    return [...this.items.values()]
+      .filter((r) => r.advisorId === advisorId)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      .map(copy);
   }
 
   async findByIdempotencyKey(userId: string, key: string): Promise<ConsultationRequest | undefined> {

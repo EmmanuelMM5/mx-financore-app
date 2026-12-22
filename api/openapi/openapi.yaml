@@ -320,6 +320,9 @@ paths:
     get:
       operationId: listAdvisorProspects
       summary: Prospectos del asesor autenticado
+      description: >-
+        Los prospectos se devuelven del más reciente al más antiguo según la fecha de creación de la solicitud.
+        Cuando varias solicitudes comparten la misma fecha de creación, se ordenan por identificador descendente.
       responses:
         '200':
           description: Solo los prospectos del propio asesor.

@@ -90,6 +90,7 @@ export function syncWorld(options: { hmacKey?: string | null; logStream?: { writ
         source: 'direct',
         status: 'REQUESTED',
         consentId: `consent-${userId}-${advisorId}`,
+        createdAt: new Date(NOW),
       },
       key,
     );
