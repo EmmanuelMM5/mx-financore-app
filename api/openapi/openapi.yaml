@@ -45,7 +45,8 @@ paths:
         asesor está activo (`Advisor.status` y `bookingConfig.enabled` son independientes y ambos
         deben estar activos). NO significa que existan horarios libres. Si falta la configuración,
         está desactivada o el asesor está inactivo, `available` es `false` y el resto es `null`:
-        el cliente debe mostrar su alternativa (p. ej. contacto directo).
+        el cliente debe mostrar su alternativa (p. ej. contacto directo). Las tres causas
+        producen la misma respuesta: la causa interna no se revela al cliente.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:

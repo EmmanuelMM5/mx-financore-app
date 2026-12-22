@@ -338,4 +338,89 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
     await repos.consents.revoke('consent-a1', 'user-a', new Date('2027-02-15T00:00:00Z'));
     expect((await clientView(app, 'tok-a')).statusCode).toBe(404);
   });
+
+  describe('fallback (FA-02)', () => {
+    type Repos = ReturnType<typeof setup>['repos'];
+    const ADV_1 = { id: 'adv-1', tenantId: 't1', contactChannels: ['EMAIL' as const] };
+
+    // Tres causas internas distintas de available=false, todas por HTTP con consentimiento vigente.
+    const causes: Array<[string, (app: App, repos: Repos) => Promise<void>]> = [
+      ['configuración ausente', async (_app, repos) =>
+        repos.advisors.seed({ ...ADV_1, status: 'ACTIVE', bookingConfig: null })],
+      ['configuración deshabilitada', async (app) => {
+        expect((await putCfg(app, 'tok-adv1', { ...valid, enabled: false })).statusCode).toBe(200);
+      }],
+      ['asesor inactivo', async (_app, repos) =>
+        repos.advisors.seed({ ...ADV_1, status: 'INACTIVE', bookingConfig: seedBookingConfig('adv-1') })],
+    ];
+
+    it.each(causes)('%s => 200 con available=false y campos nulos', async (_name, arrange) => {
+      const { app, repos } = setup();
+      await arrange(app, repos);
+      const res = await clientView(app, 'tok-a');
+      expect(res.statusCode).toBe(200);
+      expect(res.json()).toEqual({
+        advisorId: 'adv-1',
+        available: false,
+        provider: null,
+        bookingPageUrl: null,
+        timezone: null,
+      });
+    });
+
+    it('las tres causas producen respuestas idénticas byte a byte: no se revela la interna', async () => {
+      const bodies = new Set<string>();
+      for (const [, arrange] of causes) {
+        const { app, repos } = setup();
+        await arrange(app, repos);
+        for (const token of ['tok-a', 'tok-adv1']) bodies.add((await clientView(app, token)).body);
+      }
+      expect(bodies.size).toBe(1);
+    });
+
+    it('no filtra datos administrativos en ningún estado', async () => {
+      const forbidden = ['support-1', 'u-adv-1', 'seed', 'updatedAt', 'updatedBy', 'enabled', 'tenant', 'contactChannels', 'status'];
+      for (const [, arrange] of [[null, async () => {}] as const, ...causes]) {
+        const { app, repos } = setup();
+        // Un PLATFORM_ADMIN deja huella en updatedBy; no debe aparecer en la vista de clientes.
+        expect((await putCfg(app, 'tok-padmin', valid)).statusCode).toBe(200);
+        await arrange(app, repos);
+        for (const token of ['tok-a', 'tok-adv1']) {
+          const res = await clientView(app, token);
+          expect(res.statusCode).toBe(200);
+          expect(Object.keys(res.json()).sort()).toEqual(CLIENT_FIELDS);
+          for (const word of forbidden) expect(res.body).not.toContain(word);
+        }
+      }
+    });
+
+    it('el fallback de un asesor no afecta ni revela a otro', async () => {
+      const { app, repos } = setup();
+      await putCfg(app, 'tok-adv1', { ...valid, enabled: false });
+      repos.advisors.seed({
+        id: 'adv-2', tenantId: 't2', status: 'INACTIVE',
+        bookingConfig: seedBookingConfig('adv-2'), contactChannels: ['EMAIL'],
+      });
+      // adv-1 en fallback no contiene nada de adv-2, y su configuración completa sigue intacta.
+      const own = await clientView(app, 'tok-a');
+      expect(own.json().available).toBe(false);
+      expect(own.body).not.toContain('adv-2');
+      expect((await getCfg(app, 'tok-adv1')).json().pageUrl).toBe(valid.pageUrl);
+      // adv-2 inactivo no cambia la vista de adv-1 ni al revés.
+      expect((await clientView(app, 'tok-adv2', 'adv-2')).json().available).toBe(false);
+      await putCfg(app, 'tok-adv1', valid);
+      expect((await clientView(app, 'tok-a')).json().available).toBe(true);
+      expect((await clientView(app, 'tok-adv2', 'adv-2')).json().available).toBe(false);
+    });
+
+    it('el fallback no sustituye a la autorización: ajeno 403, sin consentimiento 404', async () => {
+      const { app } = setup();
+      await putCfg(app, 'tok-adv1', { ...valid, enabled: false });
+      expect((await clientView(app, 'tok-adv2')).statusCode).toBe(403);
+      expect((await clientView(app, 'tok-b')).statusCode).toBe(404);
+      // user-a solo consintió a adv-1: ni adv-2 ni un asesor inactivo ofrecen fallback.
+      expect((await clientView(app, 'tok-a', 'adv-2')).statusCode).toBe(404);
+      expect((await clientView(app, 'tok-a', 'adv-off')).statusCode).toBe(404);
+    });
+  });
 });

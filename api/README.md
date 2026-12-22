@@ -46,6 +46,23 @@ Base del backend: dominio, contrato OpenAPI, autorización por asesor, consentim
 - `GET /v1/advisors/{id}/booking` (vista para clientes, con la regla de consentimiento intacta) devuelve solo `advisorId`, `available`, `provider`, `bookingPageUrl` y `timezone`. `available` = configuración habilitada **y** asesor `ACTIVE`; no implica horarios libres. Si no, `available: false` y el resto `null`. Cambio de contrato respecto a FC-00: antes devolvía 200 con `bookingPageUrl` posiblemente nulo.
 - `GOOGLE_CALENDAR` es el único proveedor configurable. `MockCalendarProvider` sigue siendo solo para pruebas internas.
 
+## Cómo verificar un enlace real de Google Calendar
+
+`ALLOWED_BOOKING_HOSTS` (`src/domain/booking-config.ts`) contiene hoy `calendar.google.com` y `calendar.app.google`. Son candidatos aportados por el propietario del proyecto: **no están verificados** contra un enlace real y la ruta de la URL no se valida. No se añaden hosts ni formatos de ruta hasta completar este procedimiento (sin llamadas externas desde el código):
+
+1. En Google Calendar (cuenta del asesor piloto), crear una página de citas. Según la ayuda de Google, el enlace se copia desde la opción de compartir de esa página.
+2. Abrir el enlace copiado en una ventana privada, sin sesión iniciada. Debe mostrar horarios sin pedir inicio de sesión. Si no, la página no es pública y no sirve para FA-02/FA-03.
+3. Registrar el enlace **tal cual se copió** (hostname y forma de la ruta). No inferir el formato de otros enlaces.
+4. Comprobar su hostname sin red: `node -e "console.log(new URL(process.argv[1]).hostname)" "<enlace>"`. Si no está en `ALLOWED_BOOKING_HOSTS`, añadir solo ese hostname exacto, con su prueba en `test/booking-config.test.ts`.
+5. Ejecutar el `PUT /v1/advisors/{id}/booking-config` en pruebas con ese enlace: debe aceptarlo y el `GET` devolver la URL normalizada. El servidor no sigue redirecciones: guarda el host copiado; el navegador del cliente sí las seguirá.
+6. Anotar aquí el formato observado. Solo entonces decidir si se valida la ruta.
+
+No pegar enlaces reales de asesores en el repositorio ni en pruebas.
+
+## Vista de clientes y fallback (FA-02)
+
+`GET /v1/advisors/{id}/booking` conserva sus cinco campos. `available=false` cubre configuración ausente, deshabilitada o asesor inactivo, con la misma respuesta byte a byte en los tres casos: no se revela la causa interna. Las reglas de acceso no cambian (ajeno 403, sin consentimiento vigente 404, sin token 401), así que el fallback nunca sustituye a la autorización. La presentación (redirección, estados de carga y error, móvil) es frontend y queda fuera: aún no existe aplicación web.
+
 ## Pendiente (no resuelto en FC-00)
 
 - **Formatos de enlace de Google Calendar sin verificar (FA-01).** `calendar.google.com` y `calendar.app.google` son candidatos del propietario del proyecto; una búsqueda en la documentación pública de Google no confirmó el formato exacto de los enlaces de páginas de citas. Hasta probarlo con una cuenta real, la lista solo valida el hostname, no la ruta. Pendiente: crear una página de citas, copiar su enlace y ajustar `ALLOWED_BOOKING_HOSTS` (y, si procede, añadir validación de ruta).
