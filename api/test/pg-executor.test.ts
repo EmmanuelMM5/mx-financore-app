@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { describe, expect, it } from 'vitest';
 import { ConsentInvariantError } from '../src/repositories.js';
-import { PersistenceError, PgExecutor, type PoolLike } from '../src/repositories/postgres/executor.js';
+import { isUnavailableCode, PersistenceError, PgExecutor, type PoolLike } from '../src/repositories/postgres/executor.js';
 
 // FA-03 B1.2: el ejecutor se prueba con un pool doble, sin base de datos y sin azar:
 // cada cliente cuenta sus liberaciones y falla si se usa después de liberado.
@@ -106,9 +106,23 @@ describe('PgExecutor.run: liberación de clientes', () => {
     expect(connects()).toBe(1);
   });
 
-  it('error de conexión sin SQLSTATE reconocible: XX000', async () => {
+  it('error de red sin SQLSTATE (ECONNREFUSED): 08006, sin filtrar el mensaje', async () => {
     const { pool } = fakePool({ connectError: Object.assign(new Error(SENTINEL), { code: 'ECONNREFUSED' }) });
-    await expect(new PgExecutor(pool).run(async () => 1)).rejects.toMatchObject({ code: 'XX000' });
+    const error = await new PgExecutor(pool).run(async () => 1).catch((e: unknown) => e);
+    expect(error).toMatchObject({ code: '08006' });
+    expect(`${(error as Error).message}${JSON.stringify(error)}`).not.toContain(SENTINEL);
+  });
+
+  it('fin de espera del pool y error desconocido sin código: el primero es 08006; el segundo, XX000', async () => {
+    const timeout = fakePool({ connectError: new Error('timeout exceeded when trying to connect') });
+    await expect(new PgExecutor(timeout.pool).run(async () => 1)).rejects.toMatchObject({ code: '08006' });
+    const unknown = fakePool({ connectError: new Error(SENTINEL) });
+    await expect(new PgExecutor(unknown.pool).run(async () => 1)).rejects.toMatchObject({ code: 'XX000' });
+  });
+
+  it('isUnavailableCode: conexión, recursos, apagado, tiempo de sentencia y reintentos agotados; no integridad ni desconocidos', () => {
+    for (const c of ['08006', '08001', '53300', '57P01', '57014', '40001', '40P01', '55P03']) expect(isUnavailableCode(c)).toBe(true);
+    for (const c of ['23505', '23503', '23514', '42703', '22P02', 'XX000', '0A000']) expect(isUnavailableCode(c)).toBe(false);
   });
 });
 

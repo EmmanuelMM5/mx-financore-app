@@ -1,9 +1,10 @@
 import pg from 'pg';
 import { createPasswordProvider, type DbConnectionConfig } from './config.js';
+import { MigrationError } from './errors.js';
 import { assertConnectionAllowed, assertServerIdentity, resolveSchema } from './guard.js';
 
 /**
- * Fábrica del pool de PostgreSQL (FA-03 B1.2). No la usa `main.ts` hasta B1.4.
+ * Fábrica del pool de PostgreSQL (FA-03 B1.2). La usa `createRuntime` (B1.4) solo con destino dev.
  *
  * Garantías:
  *  - Antes de abrir nada pasa por `assertConnectionAllowed` (solo loopback, base del destino y
@@ -65,10 +66,14 @@ export async function verifyPool(pool: pg.Pool, config: DbConnectionConfig, sche
   const client = await pool.connect();
   try {
     await assertServerIdentity(client, config);
-    const r = await client.query('SELECT current_schema() AS s, current_setting($1) AS sp', ['search_path']);
-    const row = r.rows[0] as { s: string | null; sp: string } | undefined;
+    const r = await client.query('SELECT current_schema() AS s, current_setting($1) AS sp, to_regnamespace($2) IS NOT NULL AS found', ['search_path', schema]);
+    const row = r.rows[0] as { s: string | null; sp: string; found: boolean } | undefined;
+    // Con un esquema inexistente, `current_schema()` cae en el esquema temporal: se distingue antes.
+    if (row && !row.found) {
+      throw new MigrationError('SCHEMA_MISSING', 'El esquema destino no existe. Aplica las migraciones con db:migrate antes de arrancar.');
+    }
     if (!row || row.s !== schema || /\bpublic\b/.test(row.sp)) {
-      throw new Error('El search_path de la conexión no es el esperado.');
+      throw new MigrationError('SEARCH_PATH_MISMATCH', 'El search_path de la conexión no es el esperado.');
     }
   } finally {
     client.release();

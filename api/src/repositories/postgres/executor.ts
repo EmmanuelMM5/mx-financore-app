@@ -33,6 +33,31 @@ export function sqlState(error: unknown): string {
   return typeof code === 'string' && SQLSTATE.test(code) ? code : 'XX000';
 }
 
+/** Código de sistema de red (ECONNREFUSED, ETIMEDOUT, EPIPE...) o fin de espera del pool, sin SQLSTATE. */
+function isNetworkFailure(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const code = (error as { code?: unknown }).code;
+  if (typeof code === 'string' && /^E[A-Z0-9]{2,20}$/.test(code)) return true;
+  // pg-pool no asigna código cuando se agota la espera por una conexión; el texto solo se compara, nunca se reenvía.
+  return (error as { message?: unknown }).message === 'timeout exceeded when trying to connect';
+}
+
+/** SQLSTATE de un fallo de conexión: los errores de red sin SQLSTATE cuentan como `08006` (conexión caída). */
+function connectionCode(error: unknown): string {
+  const code = sqlState(error);
+  return code === 'XX000' && isNetworkFailure(error) ? '08006' : code;
+}
+
+/**
+ * ¿El fallo indica que la base no está disponible o está saturada (reintentar más tarde puede servir)?
+ * Clases 08 (conexión), 53 (recursos), 57 (apagado, cancelación, tiempo de sentencia), 40001 y 40P01
+ * (serialización e interbloqueo agotados) y 55P03 (bloqueo no disponible). El resto (23xxx integridad,
+ * 42xxx programación, XX000 desconocido) NO es indisponibilidad: es un defecto.
+ */
+export function isUnavailableCode(code: string): boolean {
+  return /^(08|53|57)/.test(code) || code === '40001' || code === '40P01' || code === '55P03';
+}
+
 export interface Tx {
   query<R extends pg.QueryResultRow = pg.QueryResultRow>(sql: string, params?: readonly unknown[]): Promise<pg.QueryResult<R>>;
 }
@@ -47,7 +72,7 @@ export class PgExecutor {
     try {
       return await this.pool.query<R>(sql, params as unknown[]);
     } catch (error) {
-      throw new PersistenceError(sqlState(error));
+      throw new PersistenceError(connectionCode(error));
     }
   }
 
@@ -62,7 +87,7 @@ export class PgExecutor {
       try {
         client = await this.pool.connect();
       } catch (error) {
-        throw new PersistenceError(sqlState(error)); // sin cliente: nada que liberar
+        throw new PersistenceError(connectionCode(error)); // sin cliente: nada que liberar
       }
 
       let discard = false;

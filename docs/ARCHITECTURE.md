@@ -138,7 +138,12 @@ Entregas: B1.1 entorno local y migraciones; B1.2 asesores, consentimientos y sol
 - **`AppointmentRepository.save`:** `conflict` precede a `duplicate-active`; ambos son resultados, sin cambios parciales. El mismo `id` con otra pareja (asesor, proveedor, id externo) es `conflict` y no sobrescribe. La versión se guarda tal como llega (sin exigir `esperada + 1`). `requestId`, `tokenId` y tipo de enlace son identidad inmutable en una actualización (`AppointmentInvariantError`); el flujo legítimo `UNMATCHED` a `LINKED` **no** actualiza una cita existente (crea otra), así que no hay contradicción. Una cita `LINKED` nueva debe referir una solicitud y un token del mismo asesor (y el token a esa solicitud); si no, `AppointmentInvariantError` sin datos. No hay `0003`: lo valida el adaptador dentro de la transacción.
 - **Concurrencia:** bloqueos asesor `tokreq:<solicitud>` y `apptreq:<solicitud>` (orden fijo), `INSERT ... ON CONFLICT DO NOTHING` sin objetivo (no depende de nombres de restricción) y transacciones en `READ COMMITTED` explícito.
 - **Tokens heredados:** capacidad `supportsLegacyTokens` de la fixture; en PostgreSQL (`key_id NOT NULL`) no existen y `backfillLegacyKeyId` devuelve 0.
-- **Fuera de B1.3:** `transaction(fn)` (B1.5), `main.ts` y arranque (B1.4). `financore_dev` sigue en `0001`; `0002` pendiente allí.
+- **Fuera de B1.3:** `transaction(fn)` (B1.5). `financore_dev` sigue en `0001`; `0002` pendiente allí.
+
+**B1.4 (implementado, sin confirmar en Git):** arranque y operación con PostgreSQL.
+- `PERSISTENCE=memory` por omisión; `postgres` explícito y solo contra `financore_dev` (el destino `test` queda prohibido en `main.ts`). `createRuntime` (`src/runtime.ts`) construye y verifica la persistencia antes de `listen`; `src/db/startup.ts` comprueba identidad del servidor, migraciones (ninguna pendiente, checksums iguales, sin versiones desconocidas) y llavero. Nunca migra por sí mismo.
+- `PersistenceError` de indisponibilidad ⇒ 503 + `Retry-After`; integridad e invariantes ⇒ 500 sanitizado (el manejador de errores de `app.ts`). OpenAPI documenta el 503 con el esquema `Problem` existente.
+- Cierre ordenado (`src/shutdown.ts`): `app.close()` → `pool.end()`, 10 s; una transacción interrumpida se revierte en PostgreSQL. `db:verify` es de solo lectura; no existe `db:backfill`.
 
 ## 9. Estrategia de implementación
 FC-00: estructura, dominio, OpenAPI, mocks y tests. Luego FA-01/02; resolver factibilidad de FA-03 antes de notificaciones. Después FA-04–07, FA-08–10, y FA-11. PR pequeños, revisión de diffs, pruebas y aprobación antes de despliegue.

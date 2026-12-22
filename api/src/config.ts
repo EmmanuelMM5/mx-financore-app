@@ -1,8 +1,16 @@
 import { LEGACY_KEY_ID, type HmacKeyring } from './domain/booking-token.js';
 import type { ConnectionLimits } from './domain/booking-config.js';
 
+/**
+ * Persistencia de la API. `memory` es el valor por omisión (desarrollo y pruebas sin base).
+ * `postgres` es siempre explícito y apunta SOLO a financore_dev desde main.ts: el destino de
+ * pruebas (financore_test) lo usan únicamente las pruebas, con esquemas temporales.
+ */
+export type PersistenceConfig = { kind: 'memory' } | { kind: 'postgres' };
+
 export interface Config {
   authMode: 'dev';
+  persistence: PersistenceConfig;
   port: number;
   host: string;
   /** null = integración de calendario desactivada: no debe registrarse ninguna ruta de webhook. */
@@ -111,6 +119,24 @@ export function parseOptionalSecret(env: NodeJS.ProcessEnv, name: string): strin
 export const parseWebhookSecret = parseOptionalSecret;
 
 /**
+ * PERSISTENCE=memory|postgres (ausente = memory). Con postgres, PGPORT es obligatorio y
+ * PERSISTENCE_TARGET, si se define, solo puede ser `dev`. Los errores nombran la variable, nunca el valor.
+ */
+export function parsePersistence(env: NodeJS.ProcessEnv): PersistenceConfig {
+  const kind = env.PERSISTENCE ?? 'memory';
+  if (kind === 'memory') return { kind };
+  if (kind !== 'postgres') throw new Error("PERSISTENCE debe ser 'memory' o 'postgres'.");
+  if (env.PERSISTENCE_TARGET !== undefined && env.PERSISTENCE_TARGET !== 'dev') {
+    throw new Error("PERSISTENCE_TARGET solo puede ser 'dev': el destino de pruebas no se usa desde main.ts.");
+  }
+  const port = env.PGPORT;
+  if (port === undefined || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) {
+    throw new Error('PGPORT es obligatorio con PERSISTENCE=postgres y debe ser un puerto válido.');
+  }
+  return { kind };
+}
+
+/**
  * Falla de forma segura: sin `AUTH_MODE` explícito el servidor no arranca, para que el
  * verificador de desarrollo nunca quede activo por omisión. Firebase se añadirá como otro modo.
  */
@@ -124,6 +150,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   }
   return {
     authMode: 'dev',
+    persistence: parsePersistence(env),
     port,
     host: env.HOST ?? '127.0.0.1',
     calendarWebhookSecret: parseOptionalSecret(env, 'CALENDAR_WEBHOOK_SECRET'),

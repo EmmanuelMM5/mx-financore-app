@@ -53,7 +53,9 @@ Estado: plan de trabajo inicial para Claude Code | Versión 0.1
 
 **B1.2 implementado (sin confirmar):** adaptadores PostgreSQL de asesores, consentimientos y solicitudes, pool y migración `0002` (`created_at`). Pendiente: aplicar `0002` a `financore_dev` (requiere autorización), B1.3 (conexiones con generación, tokens y citas) y B1.4. Alta de asesores: capacidad futura de `PLATFORM_ADMIN`.
 
-**B1.3 implementado (sin confirmar):** adaptadores PostgreSQL de conexiones (fencing con generación), tokens y citas; contrato completo contra memoria y PostgreSQL. Pendiente: B1.4 (arranque, `backfill` explícito, errores HTTP), B1.5 (`transaction(fn)`, concurrencia real) y aplicar `0002` a `financore_dev` con autorización.
+**B1.3 implementado (sin confirmar):** adaptadores PostgreSQL de conexiones (fencing con generación), tokens y citas; contrato completo contra memoria y PostgreSQL. Pendiente: B1.5 (`transaction(fn)`, concurrencia real) y aplicar `0002` a `financore_dev` con autorización.
+
+**B1.4 implementado (sin confirmar):** `PERSISTENCE=postgres` explícito (solo `financore_dev`), verificación de arranque (identidad, migraciones, llavero) antes de `listen`, 503/500 sanitizados con `Retry-After`, cierre ordenado (10 s) y `db:verify` de solo lectura. No hay `db:backfill` (`key_id` ya es `NOT NULL`). Pendiente: aplicar `0002` a `financore_dev` (requiere autorización) antes de arrancar contra esa base.
 **B1.0 hecho** (contrato compartido de repositorios contra memoria). **B1.1 a B1.5 pendientes:** adaptadores PostgreSQL, transacciones compartidas, fencing con generación, secuencia de idempotencia y `backfill` explícito; ver `docs/ARCHITECTURE.md` §8.2.
 **Estado:** Fase A implementada con mocks (motor de sincronización, bookingToken, citas LINKED/UNMATCHED, GET /v1/advisor/appointments). **Pendiente (Fase B), ver api/README.md: conexión ACTIVE obligatoria, rotación de claves HMAC, persistencia transaccional, formato real de Google, OAuth y control de cuotas; además:** adaptador real de Google, OAuth de solo lectura, bóveda de credenciales, planificador y verificación del formato real del campo «Código de reserva».
 

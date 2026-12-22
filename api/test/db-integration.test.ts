@@ -204,7 +204,8 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('migraciones concurrentes y bloqueos', () 
     });
     await new Promise((resolve) => setTimeout(resolve, 600));
     expect(finished).toBe(false);
-    const waiting = await holder.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+    // Solo cuenta la espera por ESTA clave: los bloqueos advisory son globales a la base.
+    const waiting = await holder.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = $1::bigint", [key]);
     expect(waiting.rows[0]?.n).toBeGreaterThanOrEqual(1);
     expect(await schemaExists(holder, schema)).toBe(false);
     await holder.query('SELECT pg_advisory_unlock($1::bigint)', [key]);

@@ -13,10 +13,11 @@ import { issueBookingToken, type BookingTokenSettings } from './domain/booking-t
 import { consentStatusFor, grantConsent, revokeConsent, toConsentResponse } from './domain/consents.js';
 import { createConsultationRequest } from './domain/requests.js';
 import type { CalendarProvider } from './providers/calendar.js';
-import type { Repositories } from './repositories.js';
+import { AppointmentInvariantError, ConsentInvariantError, type Repositories } from './repositories.js';
+import { isUnavailableCode, PersistenceError } from './repositories/postgres/executor.js';
 import { authenticate, requireAdvisor, type TokenVerifier } from './shared/auth.js';
 import type { Clock } from './shared/clock.js';
-import { AppError, invalidRequest, notFound } from './shared/errors.js';
+import { AppError, invalidRequest, notFound, RETRY_AFTER_SECONDS, serviceUnavailable } from './shared/errors.js';
 import { MAX_ID_LENGTH, OPAQUE_ID_PATTERN } from './shared/ids.js';
 
 export interface AppDeps {
@@ -92,8 +93,25 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (status && status >= 400 && status < 500) {
       return reply.status(400).type(PROBLEM).send(invalidRequest('Solicitud malformada.').toProblem());
     }
-    // Sin mensaje ni pila: podrían contener datos del usuario.
-    request.log.error({ errorName: error instanceof Error ? error.name : 'unknown' }, 'internal error');
+    // Persistencia no disponible (conexión, saturación, tiempo agotado): 503 transitorio con Retry-After.
+    // El SQLSTATE solo va al log interno; el cliente recibe un Problem Details genérico.
+    if (error instanceof PersistenceError && isUnavailableCode(error.code)) {
+      request.log.error({ errorName: error.name, sqlState: error.code }, 'persistence unavailable');
+      return reply
+        .status(503)
+        .header('retry-after', String(RETRY_AFTER_SECONDS))
+        .type(PROBLEM)
+        .send(serviceUnavailable().toProblem());
+    }
+    // Integridad (23xxx), invariantes del repositorio y todo lo demás: 500 sanitizado. Son defectos, no
+    // errores del cliente. Sin mensaje ni pila: podrían contener datos del usuario.
+    if (error instanceof PersistenceError) {
+      request.log.error({ errorName: error.name, sqlState: error.code }, 'internal error');
+    } else if (error instanceof ConsentInvariantError || error instanceof AppointmentInvariantError) {
+      request.log.error({ errorName: error.name }, 'internal error');
+    } else {
+      request.log.error({ errorName: error instanceof Error ? error.name : 'unknown' }, 'internal error');
+    }
     // No se filtran detalles internos al cliente.
     return reply
       .status(500)

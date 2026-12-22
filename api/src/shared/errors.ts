@@ -44,5 +44,12 @@ export const outdatedConsentVersion = (current: string) =>
 export const bookingUnavailable = () =>
   new AppError(409, 'booking-unavailable', 'Reserva no disponible', 'No es posible iniciar una reserva ahora.');
 
+/** La persistencia no está disponible (conexión, saturación, tiempo agotado). Transitorio: el cliente puede reintentar. */
+export const serviceUnavailable = () =>
+  new AppError(503, 'service-unavailable', 'Servicio no disponible', 'El servicio no está disponible temporalmente. Reintenta más tarde.');
+
+/** Segundos que se sugieren en `Retry-After` ante un 503 por indisponibilidad de la persistencia. */
+export const RETRY_AFTER_SECONDS = 5;
+
 export const featureDisabled = () =>
   new AppError(503, 'feature-disabled', 'Función no disponible', 'Esta función no está habilitada.');

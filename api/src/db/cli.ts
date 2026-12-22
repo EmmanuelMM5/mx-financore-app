@@ -5,6 +5,7 @@ import { createPasswordProvider, DB_NAMES, loadDbConfig, type DbTarget } from '.
 import { MigrationError, sanitizeDbError } from './errors.js';
 import { assertConnectionAllowed, assertServerIdentity, resolveSchema } from './guard.js';
 import { applyMigrations, loadMigrations, planMigrations, type MigrationPlan } from './migrate.js';
+import { verifyDatabase } from './verify.js';
 
 /**
  * Comando de migraciones. SIMULA por omisión: solo lee. Para aplicar hacen falta `--apply` Y
@@ -12,6 +13,7 @@ import { applyMigrations, loadMigrations, planMigrations, type MigrationPlan } f
  * cadenas de conexión, SQL ni valores.
  *
  *   npm run db:migrate:status -- --target dev
+ *   npm run db:verify -- --target dev                                   (solo lectura; sale con 1 si algo no cuadra)
  *   npm run db:migrate -- --target dev                                  (simulación)
  *   npm run db:migrate -- --target dev --apply --confirm-database financore_dev
  */
@@ -19,7 +21,7 @@ import { applyMigrations, loadMigrations, planMigrations, type MigrationPlan } f
 const MIGRATIONS_DIR = fileURLToPath(new URL('../../migrations', import.meta.url));
 
 interface Args {
-  command: 'migrate' | 'status';
+  command: 'migrate' | 'status' | 'verify';
   target: DbTarget;
   apply: boolean;
   confirmDatabase: string | undefined;
@@ -27,7 +29,7 @@ interface Args {
 
 function parseArgs(argv: string[]): Args {
   const [command, ...rest] = argv;
-  if (command !== 'migrate' && command !== 'status') throw new MigrationError('USAGE', 'Uso: cli.ts <migrate|status> --target <dev|test> [--apply --confirm-database <base>]');
+  if (command !== 'migrate' && command !== 'status' && command !== 'verify') throw new MigrationError('USAGE', 'Uso: cli.ts <migrate|status|verify> --target <dev|test> [--apply --confirm-database <base>]');
   let target: string | undefined;
   let apply = false;
   let confirmDatabase: string | undefined;
@@ -39,7 +41,7 @@ function parseArgs(argv: string[]): Args {
     else throw new MigrationError('USAGE', 'Argumento desconocido.');
   }
   if (target !== 'dev' && target !== 'test') throw new MigrationError('USAGE', '--target debe ser dev o test.');
-  if (command === 'status' && apply) throw new MigrationError('USAGE', 'status no aplica cambios.');
+  if (command !== 'migrate' && apply) throw new MigrationError('USAGE', `${command} no aplica cambios.`);
   return { command, target, apply, confirmDatabase };
 }
 
@@ -84,6 +86,19 @@ async function main(): Promise<void> {
   try {
     await client.connect();
     await assertServerIdentity(client, config);
+    if (args.command === 'verify') {
+      const report = await verifyDatabase(client, migrations, schema);
+      console.log(`Base: ${config.database} | esquema: ${report.schema} | modo: VERIFICACIÓN (solo lectura)`);
+      console.log(`Aplicadas: ${report.applied.length === 0 ? 'ninguna' : report.applied.map((v) => String(v).padStart(4, '0')).join(', ')}`);
+      console.log(`Pendientes: ${report.pending.length === 0 ? 'ninguna' : report.pending.map((v) => String(v).padStart(4, '0')).join(', ')}`);
+      console.log('booking_tokens.key_id: ' + (report.keyIdNotNull === null ? 'no existe todavía' : report.keyIdNotNull ? 'NOT NULL' : 'admite NULL'));
+      console.log('Códigos sin keyId: ' + (report.tokensWithoutKeyId === null ? 'no aplica' : String(report.tokensWithoutKeyId)));
+      console.log('No hay backfill: key_id es NOT NULL desde 0001, así que ningún código puede carecer de keyId; db:verify lo comprueba sin escribir.');
+      for (const problem of report.problems) console.error(`PROBLEMA: ${problem}`);
+      if (!report.ok) process.exitCode = 1;
+      else console.log('Verificación correcta.');
+      return;
+    }
     const plan = await planMigrations(client, migrations, schema);
     printPlan(plan, config.database, args.apply ? 'APLICAR' : 'SIMULACIÓN (solo lectura)');
     if (args.command === 'status' || !args.apply) {

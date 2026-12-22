@@ -18,7 +18,7 @@ const at = (ms: number): Date => new Date(T0.getTime() + ms);
 const MIN = 60_000;
 const SENTINEL = 'SENTINELA-PRIVADA-7c1e';
 
-type World = { pool: pg.Pool; repos: ReturnType<typeof createPostgresRepositories>; raw: pg.Client };
+type World = { pool: pg.Pool; repos: ReturnType<typeof createPostgresRepositories>; raw: pg.Client; tag: string };
 
 async function world(): Promise<World> {
   const schema = newTempSchema();
@@ -35,7 +35,7 @@ async function world(): Promise<World> {
       [id, `cal-${id}`, T0],
     );
   }
-  return { pool, repos: createPostgresRepositories(pool), raw };
+  return { pool, repos: createPostgresRepositories(pool), raw, tag: schema };
 }
 
 async function close(w: World): Promise<void> {
@@ -59,8 +59,10 @@ const consentOf = (userId: string, advisorId: string): Consent => ({
 async function newRequest(w: World, userId: string, advisorId: string): Promise<ConsultationRequest> {
   const { consent } = await w.repos.consents.grantShare(consentOf(userId, advisorId), T0);
   const request: ConsultationRequest = {
-    id: `r-${userId}-${advisorId}`,
-    opaqueFolio: `F-${userId}-${advisorId}`,
+    // El id lleva el esquema: las claves advisory (apptreq:/tokreq:) son globales a la base y los esquemas
+    // temporales de archivos en paralelo no deben compartirlas.
+    id: `r-${userId}-${advisorId}-${w.tag}`,
+    opaqueFolio: `F-${userId}-${advisorId}-${w.tag}`,
     userId,
     advisorId,
     source: 'public',
@@ -107,9 +109,17 @@ const linkedOf = (id: string, request: ConsultationRequest, tokenId: string, pat
 });
 
 /** Espera (sondeando pg_locks) a que haya una sesión bloqueada en un bloqueo asesor. */
-async function waitUntilBlocked(raw: pg.Client): Promise<void> {
-  for (let i = 0; i < 200; i++) {
-    const r = await raw.query("SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted");
+/**
+ * Espera (sin esperas fijas) a que una sesión quede bloqueada en el bloqueo advisory con ESTA clave. Los
+ * bloqueos advisory son globales a la base: filtrar por clave evita dar por buena la espera de otro archivo
+ * de pruebas que corra en paralelo en financore_test.
+ */
+async function waitUntilBlocked(raw: pg.Client, lockText: string, attempts = 200): Promise<void> {
+  for (let i = 0; i < attempts; i++) {
+    const r = await raw.query(
+      "SELECT count(*)::int AS n FROM pg_locks WHERE locktype = 'advisory' AND NOT granted AND ((classid::bigint << 32) | objid::bigint) = hashtextextended($1, 0)",
+      [lockText],
+    );
     if ((r.rows[0]?.n as number) >= 1) return;
     await new Promise((res) => setTimeout(res, 25));
   }
@@ -124,6 +134,49 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('adaptadores B1.3 (financore_test, esquema
     const level = await new PgExecutor(w.pool).run((tx) => tx.query('SHOW transaction_isolation'));
     expect(level.rows[0]?.transaction_isolation).toBe('read committed');
     await close(w);
+  });
+
+  describe('aislamiento entre esquemas temporales (bloqueos advisory globales)', () => {
+    it('la clave advisory depende solo del texto: el mismo requestId en dos esquemas SÍ se serializa', async () => {
+      const a = await connect();
+      const b = await connect();
+      await a.query('BEGIN');
+      await a.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['apptreq:misma-solicitud']);
+      await b.query('BEGIN');
+      await b.query("SET LOCAL lock_timeout = '200ms'");
+      await expect(b.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['apptreq:misma-solicitud'])).rejects.toMatchObject({ code: '55P03' });
+      await b.query('ROLLBACK');
+      await a.query('ROLLBACK');
+      await closeClient(a);
+      await closeClient(b);
+    });
+
+    it('newRequest produce ids (y por tanto claves apptreq:/tokreq:) distintos en cada esquema temporal', async () => {
+      const w1 = await world();
+      const w2 = await world();
+      const r1 = await newRequest(w1, 'u-1', 'adv-1');
+      const r2 = await newRequest(w2, 'u-1', 'adv-1');
+      expect(r1.id).not.toBe(r2.id);
+      expect(r1.opaqueFolio).not.toBe(r2.opaqueFolio);
+      await close(w1);
+      await close(w2);
+    });
+
+    it('waitUntilBlocked solo acepta la espera por SU clave: la de otra clave no cuenta', async () => {
+      const holder = await connect();
+      const other = await connect();
+      const probe = await connect();
+      await holder.query('BEGIN');
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['apptreq:clave-a']);
+      await other.query('BEGIN');
+      const blocked = other.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['apptreq:clave-a']);
+      await waitUntilBlocked(probe, 'apptreq:clave-a'); // su clave: se detecta
+      await expect(waitUntilBlocked(probe, 'apptreq:clave-b', 4)).rejects.toThrow('Ninguna sesión'); // otra clave: no
+      await holder.query('COMMIT');
+      await blocked;
+      await other.query('COMMIT');
+      for (const c of [holder, other, probe]) await closeClient(c);
+    });
   });
 
   describe('conexiones: fencing', () => {
@@ -282,7 +335,7 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('adaptadores B1.3 (financore_test, esquema
       await w.raw.query('BEGIN');
       await w.raw.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`apptreq:${r.id}`]);
       const waiting = w.repos.appointments.save(linkedOf('a-2', r, 'tok-2'), null);
-      await waitUntilBlocked(w.raw); // la sesión del adaptador está esperando el bloqueo
+      await waitUntilBlocked(w.raw, `apptreq:${r.id}`); // la sesión del adaptador está esperando el bloqueo
       await w.raw.query(
         `INSERT INTO appointments (id, advisor_id, provider, provider_booking_id, provider_updated, provider_etag, start_at, end_at, timezone, version, link, request_id, token_id, booking_status, confirmation_status, welcome_status)
          VALUES ('a-1','adv-1','GOOGLE_CALENDAR','ev-a-1',$1,'"e"',$2,$3,'UTC',1,'LINKED',$4,'tok-2','BOOKED','PENDING','PENDING')`,

@@ -11,7 +11,9 @@ Base del backend: dominio, contrato OpenAPI, autorización por asesor, consentim
 | `npm run typecheck` | `tsc --noEmit`. |
 | `npm run lint` | ESLint. |
 | `npm run openapi:lint` | Valida `openapi/openapi.yaml`. |
-| `$env:AUTH_MODE='dev'; npm run dev` | Servidor local en `127.0.0.1:3000`. |
+| `$env:AUTH_MODE='dev'; npm run dev` | Servidor local en `127.0.0.1:3000` con persistencia en memoria. |
+| `npm run db:migrate:status -- --target dev` | Estado de migraciones (solo lectura). |
+| `npm run db:verify -- --target dev` | Verificación de solo lectura: migraciones al día y `booking_tokens.key_id` `NOT NULL`. Sale con código 1 si algo no cuadra. |
 
 `AUTH_MODE=dev` es obligatorio: sin él el servidor no arranca. El servidor local no siembra tokens ni datos, así que toda ruta autenticada responde 401 hasta que exista un verificador real (Firebase).
 
@@ -83,7 +85,7 @@ Solo con mocks: no hay OAuth, llamadas a Google, planificador ni infraestructura
 - Una conexión rota o deshabilitada no se confunde con ausencia de horarios para el asesor: lo ve en `calendar-connection`. El cliente recibe la misma respuesta de siempre.
 - **Fase B2:** solo una conexión operativa (`ACTIVE`, con primera sincronización exitosa y reciente) ofrece reservas y emite códigos (`bookingConnectionState`). Conexión ausente, `NEEDS_REAUTH`, `DISABLED`, sin primera sincronización (incluso dentro del plazo de gracia, que solo sirve de seguimiento) o atrasada => `available=false` idéntico y 409 uniforme. No existe interruptor para desactivar la exigencia. Con `npm run dev` y sin conexiones, ningún asesor aparece disponible.
 - **B2 no debe desplegarse aislada:** antes de usarla con asesores reales deben existir sincronización real y periódica y persistencia; sin ellas ninguna conexión se refresca y todas pasan a atrasadas a las 24 h.
-- **Rotación de claves HMAC:** cada token guarda su `keyId`. Procedimiento: (1) migrar los tokens heredados sin `keyId` a `k1` (`backfillLegacyKeyId`) **antes** de activar la rotación en un entorno persistente; (2) añadir `k2` al llavero y marcarla activa, conservando `k1`; (3) retirar `k1` solo cuando no queden tokens utilizables con ella: el arranque falla si se retira una clave con tokens vigentes (`assertKeyringRetainsUsableTokens`; el error nombra solo el `keyId`). Nada de esto se registra en logs.
+- **Rotación de claves HMAC:** cada token guarda su `keyId`. Procedimiento: (1) en memoria, migrar los tokens heredados sin `keyId` a `k1` (`backfillLegacyKeyId`) antes de activar la rotación; en PostgreSQL no hay nada que migrar (`key_id` es `NOT NULL` desde 0001; `npm run db:verify` lo comprueba sin escribir); (2) añadir `k2` al llavero y marcarla activa, conservando `k1`; (3) retirar `k1` solo cuando no queden tokens utilizables con ella: el arranque falla si se retira una clave con tokens vigentes (`assertKeyringRetainsUsableTokens`; el error nombra solo el `keyId`). Nada de esto se registra en logs.
 - Un evento cuyo código no se puede validar queda `UNMATCHED` y nunca `BOOKED`. Sin `event.created` queda `PENDING_VALIDATION`.
 
 ### B1.1c — migraciones PostgreSQL 18 (C1 y C2 hechos; **ninguna migración aplicada**)
@@ -111,12 +113,18 @@ Scripts en `api/scripts/pg-local/` (PowerShell, solo ASCII). **Ninguno se ejecut
 
 ### B1.0 — contrato compartido de repositorios (hecho)
 - `test/contract/repositories.contract.ts` + `test/contract/in-memory.fixture.ts`; `test/repositories.contract.test.ts` lo ejecuta contra memoria (49 casos, concurrencia incluida). Una implementación nueva solo aporta una `ContractFixture`.
-- Ajustes aprobados para B1.1 a B1.5 (transacciones compartidas, fencing con generación, secuencia de idempotencia, `backfill` explícito): ver `docs/ARCHITECTURE.md` §8.2. No implementados.
+### B1.4 — arranque con PostgreSQL (implementado; sin confirmar en Git)
+- **Selección:** `PERSISTENCE=memory` (por omisión) o `PERSISTENCE=postgres` (explícito). Con `postgres`, `PGPORT` es obligatorio (variable no secreta, sin valor por omisión) y `PERSISTENCE_TARGET`, si se define, solo puede ser `dev`: `main.ts` apunta únicamente a `financore_dev`, esquema `financore`, y nunca a `financore_test`. La contraseña sale del archivo `pgpass`, nunca del entorno.
+- **Orden de arranque (todo antes de `listen`):** configuración → pool con la guardia de B1.2 → `verifyPool` (base, rol, puerto, PostgreSQL 18, no superusuario, `search_path` sin `public`) → migraciones: esquema existente, **ninguna pendiente (incluida 0002)**, sin checksum distinto y sin versiones desconocidas → llavero frente a `countUsableByKeyId`. Si algo falla, se cierra el pool, se imprime un mensaje constante (sin SQL, valores ni credenciales) y el proceso sale con código 1. **El arranque nunca aplica migraciones**; eso sigue siendo `db:migrate --apply --confirm-database`.
+- **Llavero:** configurado ⇒ estricto (aborta si retira una clave con códigos vigentes). Intencionalmente deshabilitado ⇒ arranca con una advertencia que solo indica cuántos códigos vigentes no podrán validarse.
+- **Errores HTTP:** indisponibilidad de la base (SQLSTATE clases 08, 53 y 57, `40001`/`40P01` agotados y `55P03`; errores de red y espera agotada del pool) ⇒ **503** `service-unavailable` con `Retry-After: 5` y Problem Details genérico (mismo esquema, sin campos nuevos). Integridad (`23xxx`), invariantes y cualquier otro fallo ⇒ **500** sanitizado. El SQLSTATE solo va al log interno.
+- **Cierre ordenado:** `SIGTERM` y `SIGINT` (y `SIGBREAK` en Windows): `app.close()` y después `pool.end()`, con límite de 10 s; vencido el límite o ante una segunda señal, el proceso sale con código 1. El `statement_timeout` del pool (15 s) es mayor que el límite: una transacción lenta puede quedar cortada al salir, y PostgreSQL la revierte completa (cada operación es `BEGIN..COMMIT`), sin datos parciales; la petición afectada se pierde. En Windows, `SIGTERM` no es fiable: usar Ctrl+C o Ctrl+Break.
+- **`db:verify`:** solo lectura (`READ ONLY`). No hay `db:backfill`: `key_id` es `NOT NULL` desde 0001, ningún código puede carecer de `keyId` y el comando lo demuestra.
+- **Variables no secretas de ejemplo (PowerShell):** `$env:AUTH_MODE='dev'; $env:PERSISTENCE='postgres'; $env:PGPORT='54329'; npm run dev`. Antes, `financore_dev` necesita la migración 0002 (pendiente; requiere autorización explícita).
+
+- Ajustes aprobados para B1.1 a B1.5 (transacciones compartidas, fencing con generación, secuencia de idempotencia): ver `docs/ARCHITECTURE.md` §8.2.
 
 ### Pendientes para B1 (persistencia PostgreSQL)
-- Persistir `keyId` en cada token (columna obligatoria tras la migración).
-- Migración idempotente de tokens heredados sin `keyId` a `k1`, ejecutada antes de activar la rotación.
-- Comprobar claves utilizables contra PostgreSQL (`countUsableByKeyId`) en el arranque, antes de retirar una clave.
 - Restricciones transaccionales: unicidad de cita activa por solicitud, arrendamiento y transiciones atómicas.
 - **B2 no debe desplegarse de forma aislada** antes de contar con sincronización real y periódica y persistencia.
 

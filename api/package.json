@@ -15,7 +15,8 @@
     "typecheck": "tsc --noEmit",
     "openapi:lint": "redocly lint openapi/openapi.yaml",
     "db:migrate": "tsx src/db/cli.ts migrate",
-    "db:migrate:status": "tsx src/db/cli.ts status"
+    "db:migrate:status": "tsx src/db/cli.ts status",
+    "db:verify": "tsx src/db/cli.ts verify"
   },
   "dependencies": {
     "fastify": "^5.12.10",
