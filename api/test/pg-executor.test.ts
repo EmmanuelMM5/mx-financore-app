@@ -59,7 +59,7 @@ describe('PgExecutor.run: liberación de clientes', () => {
     });
     expect(result).toBe('listo');
     expect(clients).toHaveLength(1);
-    expect(clients[0]?.log).toEqual(['BEGIN', 'SELECT 1', 'COMMIT']);
+    expect(clients[0]?.log).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'SELECT 1', 'COMMIT']);
     expect(clients[0]?.releases).toEqual([undefined]);
   });
 
@@ -73,7 +73,7 @@ describe('PgExecutor.run: liberación de clientes', () => {
     expect(error).toBeInstanceOf(PersistenceError);
     expect((error as PersistenceError).code).toBe('23505');
     expect(`${(error as Error).message}${JSON.stringify(error)}`).not.toContain(SENTINEL);
-    expect(clients[0]?.log).toEqual(['BEGIN', 'ROLLBACK']);
+    expect(clients[0]?.log).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'ROLLBACK']);
     expect(clients[0]?.releases).toHaveLength(1);
     expect(clients[0]?.releases[0]).toBeUndefined();
   });
@@ -92,7 +92,7 @@ describe('PgExecutor.run: liberación de clientes', () => {
   it('error de COMMIT: intenta ROLLBACK y libera una sola vez', async () => {
     const { pool, clients } = fakePool({ failOn: { COMMIT: sqlError('23505') } });
     await expect(new PgExecutor(pool).run(async () => 1)).rejects.toMatchObject({ code: '23505' });
-    expect(clients[0]?.log).toEqual(['BEGIN', 'COMMIT', 'ROLLBACK']);
+    expect(clients[0]?.log).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'COMMIT', 'ROLLBACK']);
     expect(clients[0]?.releases).toHaveLength(1);
   });
 
@@ -168,7 +168,7 @@ describe('PgExecutor.run: reintentos 40001 y 40P01', () => {
       expect(connects()).toBe(4);
       expect(new Set(clients.map((c) => c.id)).size).toBe(4); // ningún cliente reutilizado
       for (const c of clients) {
-        expect(c.log).toEqual(['BEGIN', 'SELECT trabajo', 'ROLLBACK']);
+        expect(c.log).toEqual(['BEGIN ISOLATION LEVEL READ COMMITTED', 'SELECT trabajo', 'ROLLBACK']);
         expect(c.releases).toHaveLength(1);
       }
     });

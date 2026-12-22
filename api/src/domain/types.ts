@@ -174,8 +174,15 @@ export interface CalendarConnection {
   needsFullSync: boolean;
   lastSuccessAt: Date | null;
   consecutiveFailures: number;
-  lease: { owner: string; until: Date } | null;
+  /**
+   * Arrendamiento de sincronización. `generation` sube en cada `acquireLease`, nunca baja ni se
+   * reutiliza (barrera de fencing): un ciclo desplazado conserva su generación vieja y no puede confirmar.
+   */
+  lease: { owner: string; until: Date; generation: number } | null;
 }
+
+/** Conexión devuelta por `acquireLease`: el arrendamiento ya existe. */
+export type LeasedConnection = CalendarConnection & { lease: NonNullable<CalendarConnection['lease']> };
 export interface Reminder {
   id: string;
   appointmentId: string;

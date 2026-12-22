@@ -1,5 +1,5 @@
 import type { CalendarSyncSource, ConnectionRef, ProviderEvent } from '../providers/calendar-sync.js';
-import type { Repositories } from '../repositories.js';
+import type { LeaseRef, Repositories } from '../repositories.js';
 import type { Clock } from '../shared/clock.js';
 import { newId } from '../shared/ids.js';
 import { CLOCK_SKEW_MS, findTokenByCode, type HmacKeyring } from './booking-token.js';
@@ -51,7 +51,7 @@ interface Ctx {
   deps: SyncDeps;
   conn: CalendarConnection;
   ref: ConnectionRef;
-  owner: string;
+  lease: LeaseRef;
   fallbackZone: string;
   counts: SyncCounts;
 }
@@ -95,6 +95,8 @@ export async function runCalendarSync(deps: SyncDeps, advisorId: string): Promis
     new Date(start.getTime() + (deps.leaseMs ?? DEFAULT_LEASE_MS)),
   );
   if (!conn) return finish('BUSY');
+  // Propietario y generación del arrendamiento obtenido: lo que exigen commit y release.
+  const lease: LeaseRef = { owner, generation: conn.lease.generation };
 
   try {
     const advisor = await deps.repos.advisors.get(advisorId);
@@ -102,7 +104,7 @@ export async function runCalendarSync(deps: SyncDeps, advisorId: string): Promis
       deps,
       conn,
       ref: { advisorId, calendarId: conn.calendarId },
-      owner,
+      lease,
       fallbackZone: advisor?.bookingConfig?.timezone ?? 'UTC',
       counts,
     };
@@ -112,11 +114,11 @@ export async function runCalendarSync(deps: SyncDeps, advisorId: string): Promis
     counts.errors++;
     // Si el almacenamiento es lo que falla, este intento también puede fallar: no importa, el token no avanzó.
     await deps.repos.connections
-      .commit(advisorId, owner, { consecutiveFailures: conn.consecutiveFailures + 1 })
+      .commit(advisorId, lease, { consecutiveFailures: conn.consecutiveFailures + 1 })
       .catch(() => false);
     return finish('FAILED');
   } finally {
-    await deps.repos.connections.release(advisorId, owner).catch(() => undefined);
+    await deps.repos.connections.release(advisorId, lease).catch(() => undefined);
   }
 }
 
@@ -124,7 +126,7 @@ async function syncLocked(
   ctx: Ctx,
   meta: { fullSync: boolean; goneRecovered: boolean },
 ): Promise<SyncOutcome> {
-  const { deps, conn, ref, owner } = ctx;
+  const { deps, conn, ref, lease } = ctx;
   const advisorId = ref.advisorId;
   let needFull = conn.needsFullSync || conn.syncToken === null;
 
@@ -146,7 +148,7 @@ async function syncLocked(
       if (page.kind === 'GONE') {
         if (full) return failTransient(ctx); // un 410 en una sincronización completa no es esperable
         meta.goneRecovered = true;
-        if (!(await deps.repos.connections.commit(advisorId, owner, { syncToken: null, needsFullSync: true }))) {
+        if (!(await deps.repos.connections.commit(advisorId, lease, { syncToken: null, needsFullSync: true }))) {
           return 'LEASE_LOST';
         }
         needFull = true;
@@ -155,7 +157,7 @@ async function syncLocked(
       }
       if (page.kind === 'AUTH_FAILED') {
         // La conexión deja de usarse; las citas y los tokens existentes no se tocan.
-        return (await deps.repos.connections.commit(advisorId, owner, { status: 'NEEDS_REAUTH' }))
+        return (await deps.repos.connections.commit(advisorId, lease, { status: 'NEEDS_REAUTH' }))
           ? 'AUTH_FAILED'
           : 'LEASE_LOST';
       }
@@ -181,7 +183,7 @@ async function syncLocked(
     if (full) await reconcileAbsent(ctx, seen);
 
     // Solo ahora, con todo procesado y guardado, avanza el token.
-    const ok = await deps.repos.connections.commit(advisorId, owner, {
+    const ok = await deps.repos.connections.commit(advisorId, lease, {
       syncToken: nextSyncToken,
       needsFullSync: false,
       lastSuccessAt: deps.clock.now(),
@@ -192,7 +194,7 @@ async function syncLocked(
 }
 
 async function failTransient(ctx: Ctx): Promise<SyncOutcome> {
-  const ok = await ctx.deps.repos.connections.commit(ctx.ref.advisorId, ctx.owner, {
+  const ok = await ctx.deps.repos.connections.commit(ctx.ref.advisorId, ctx.lease, {
     consecutiveFailures: ctx.conn.consecutiveFailures + 1,
   });
   return ok ? 'TRANSIENT' : 'LEASE_LOST';

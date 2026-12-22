@@ -8,7 +8,7 @@ import type {
   LinkedAppointment,
   UnmatchedAppointment,
 } from '../../src/domain/types.js';
-import { ConsentInvariantError, type Repositories } from '../../src/repositories.js';
+import { AppointmentInvariantError, ConsentInvariantError, type Repositories } from '../../src/repositories.js';
 
 /**
  * Contrato compartido de los repositorios (FA-03 B1.0).
@@ -25,7 +25,12 @@ export interface ContractFixture {
   repos: Repositories;
   seedAdvisor(advisor: { id: string; tenantId: string }): Promise<void>;
   seedConnection(connection: CalendarConnection): Promise<void>;
-  /** Un token anterior al versionado: sin `keyId`. */
+  /**
+   * Capacidad explícita: ¿admite el backend tokens anteriores al versionado (sin `keyId`)? La memoria
+   * sí; PostgreSQL no (`key_id NOT NULL`: nunca existen), y ahí `backfillLegacyKeyId` devuelve 0.
+   */
+  readonly supportsLegacyTokens: boolean;
+  /** Un token anterior al versionado: sin `keyId`. Solo se llama si `supportsLegacyTokens`. */
   seedLegacyToken(token: BookingToken): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -222,7 +227,13 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         if (created.kind !== 'created') throw new Error(`no se pudo crear la solicitud: ${created.kind}`);
         return created.request;
       };
-      return { fixture, repos, newRequest };
+      /** Cita LINKED de una solicitud con un token REAL del mismo asesor (clave foránea y validación de asesor). */
+      const newLinked = async (request: ConsultationRequest, patch: Partial<LinkedAppointment> = {}) => {
+        const token = tokenOf(request.id, request.userId, request.advisorId);
+        await repos.bookingTokens.issue(token, T0);
+        return linkedOf(request.advisorId, request.id, { tokenId: token.id, ...patch });
+      };
+      return { fixture, repos, newRequest, newLinked };
     }
 
     // ---------------------------------------------------------------- asesores
@@ -255,14 +266,6 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         await fixture.dispose();
       });
 
-      it('lo devuelto es una copia: modificarlo no altera lo almacenado', async () => {
-        const { repos, fixture } = await world();
-        const a = await repos.advisors.get('adv-1');
-        if (!a) throw new Error('falta');
-        a.status = 'INACTIVE';
-        expect((await repos.advisors.get('adv-1'))?.status).toBe('ACTIVE');
-        await fixture.dispose();
-      });
     });
 
     // ---------------------------------------------------------- consentimientos
@@ -542,32 +545,64 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         await fixture.dispose();
       });
 
-      it('acquireLease: toma el arrendamiento; otro dueño no puede mientras esté vigente', async () => {
+      it('acquireLease: toma el arrendamiento con generación 1; otro dueño no puede mientras esté vigente', async () => {
         const { repos, fixture } = await world();
         const mine = await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
-        expect(mine?.lease).toEqual({ owner: 'A', until: at(5 * MIN) });
+        expect(mine?.lease).toEqual({ owner: 'A', until: at(5 * MIN), generation: 1 });
         expect(await repos.connections.acquireLease('adv-1', 'B', at(MIN), at(6 * MIN))).toBeUndefined();
-        expect((await repos.connections.get('adv-1'))?.lease?.owner).toBe('A');
+        expect((await repos.connections.get('adv-1'))?.lease).toEqual({ owner: 'A', until: at(5 * MIN), generation: 1 });
+        expect(await repos.connections.acquireLease('adv-sin-conexion', 'A', T0, at(5 * MIN))).toBeUndefined();
         await fixture.dispose();
       });
 
-      it('acquireLease: vencido => otro dueño lo retoma; el ciclo atrasado queda rechazado (fencing)', async () => {
+      it('acquireLease: frontera exacta de vencimiento (until <= now libera; until > now ocupa)', async () => {
         const { repos, fixture } = await world();
-        await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
-        const taken = await repos.connections.acquireLease('adv-1', 'B', at(6 * MIN), at(11 * MIN));
-        expect(taken?.lease?.owner).toBe('B');
-        expect(await repos.connections.commit('adv-1', 'A', { syncToken: 'viejo' })).toBe(false);
+        await repos.connections.acquireLease('adv-1', 'A', T0, at(1000));
+        expect(await repos.connections.acquireLease('adv-1', 'B', at(999), at(9000))).toBeUndefined();
+        const taken = await repos.connections.acquireLease('adv-1', 'B', at(1000), at(9000));
+        expect(taken?.lease).toEqual({ owner: 'B', until: at(9000), generation: 2 });
+        await fixture.dispose();
+      });
+
+      it('fencing: vencido => otro dueño lo retoma y el ciclo atrasado (generación vieja) queda rechazado', async () => {
+        const { repos, fixture } = await world();
+        const a = await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
+        const b = await repos.connections.acquireLease('adv-1', 'B', at(6 * MIN), at(11 * MIN));
+        expect(b?.lease?.owner).toBe('B');
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: a?.lease.generation ?? -1 }, { syncToken: 'viejo' })).toBe(false);
         expect((await repos.connections.get('adv-1'))?.syncToken).toBeNull();
-        expect(await repos.connections.commit('adv-1', 'B', { syncToken: 'nuevo' })).toBe(true);
+        expect(await repos.connections.commit('adv-1', { owner: 'B', generation: b?.lease.generation ?? -1 }, { syncToken: 'nuevo' })).toBe(true);
         expect((await repos.connections.get('adv-1'))?.syncToken).toBe('nuevo');
+        await fixture.dispose();
+      });
+
+      it('fencing: el MISMO propietario que readquiere recibe otra generación y la anterior ya no confirma', async () => {
+        const { repos, fixture } = await world();
+        const first = await repos.connections.acquireLease('adv-1', 'A', T0, at(MIN));
+        const second = await repos.connections.acquireLease('adv-1', 'A', at(2 * MIN), at(7 * MIN));
+        expect(first?.lease.generation).toBe(1);
+        expect(second?.lease.generation).toBe(2);
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: 1 }, { syncToken: 'tardio' })).toBe(false);
+        expect((await repos.connections.get('adv-1'))?.syncToken).toBeNull();
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: 2 }, { syncToken: 'vigente' })).toBe(true);
+        await fixture.dispose();
+      });
+
+      it('commit NO comprueba caducidad: vencido pero sin reemplazo, el titular aún confirma (decisión de diseño)', async () => {
+        const { repos, fixture } = await world();
+        const a = await repos.connections.acquireLease('adv-1', 'A', T0, at(MIN));
+        // Mucho después de until, y nadie lo tomó: la generación sigue siendo la vigente.
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: a?.lease.generation ?? -1 }, { syncToken: 'tarde' })).toBe(true);
+        expect((await repos.connections.get('adv-1'))?.syncToken).toBe('tarde');
         await fixture.dispose();
       });
 
       it('commit: aplica solo los campos del parche y conserva los demás', async () => {
         const { repos, fixture } = await world();
-        await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
+        const lease = await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
+        const ref = { owner: 'A', generation: lease?.lease.generation ?? -1 };
         expect(
-          await repos.connections.commit('adv-1', 'A', {
+          await repos.connections.commit('adv-1', ref, {
             status: 'NEEDS_REAUTH',
             syncToken: 'st-1',
             needsFullSync: true,
@@ -582,63 +617,95 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
           lastSuccessAt: at(MIN),
           consecutiveFailures: 3,
           calendarId: 'calendar-of-adv-1',
-          lease: { owner: 'A' },
+          lease: { owner: 'A', generation: 1 },
         });
-        expect(await repos.connections.commit('adv-1', 'A', { syncToken: null })).toBe(true);
+        expect(await repos.connections.commit('adv-1', ref, { syncToken: null })).toBe(true);
         expect((await repos.connections.get('adv-1'))?.syncToken).toBeNull();
         expect((await repos.connections.get('adv-1'))?.status).toBe('NEEDS_REAUTH');
+        expect(await repos.connections.commit('adv-1', ref, {})).toBe(true); // parche vacío: no cambia nada
+        expect((await repos.connections.get('adv-1'))?.consecutiveFailures).toBe(3);
         await fixture.dispose();
       });
 
-      it('commit sin ser titular (o sin arrendamiento) => false y no cambia nada', async () => {
+      it('commit sin ser titular, con otra generación o sin arrendamiento => false y no cambia nada', async () => {
         const { repos, fixture } = await world();
-        expect(await repos.connections.commit('adv-1', 'A', { syncToken: 'x' })).toBe(false);
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: 1 }, { syncToken: 'x' })).toBe(false);
         await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
-        expect(await repos.connections.commit('adv-1', 'B', { syncToken: 'x' })).toBe(false);
-        expect(await repos.connections.commit('adv-sin-conexion', 'A', { syncToken: 'x' })).toBe(false);
+        expect(await repos.connections.commit('adv-1', { owner: 'B', generation: 1 }, { syncToken: 'x' })).toBe(false);
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: 2 }, { syncToken: 'x' })).toBe(false);
+        expect(await repos.connections.commit('adv-1', { owner: 'A', generation: 0 }, { syncToken: 'x' })).toBe(false);
+        expect(await repos.connections.commit('adv-sin-conexion', { owner: 'A', generation: 1 }, { syncToken: 'x' })).toBe(false);
         expect((await repos.connections.get('adv-1'))?.syncToken).toBeNull();
         await fixture.dispose();
       });
 
-      it('release: solo el titular libera; después otro puede tomarlo', async () => {
+      it('release: solo el titular con su generación libera; es idempotente y después commit falla', async () => {
         const { repos, fixture } = await world();
-        await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
-        await repos.connections.release('adv-1', 'B');
+        const a = await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
+        const ref = { owner: 'A', generation: a?.lease.generation ?? -1 };
+        await repos.connections.release('adv-1', { owner: 'B', generation: ref.generation });
+        await repos.connections.release('adv-1', { owner: 'A', generation: ref.generation + 1 });
         expect((await repos.connections.get('adv-1'))?.lease?.owner).toBe('A');
-        await repos.connections.release('adv-1', 'A');
+        await repos.connections.release('adv-1', ref);
         expect((await repos.connections.get('adv-1'))?.lease).toBeNull();
+        await repos.connections.release('adv-1', ref); // idempotente
+        expect(await repos.connections.commit('adv-1', ref, { syncToken: 'x' })).toBe(false);
+        expect((await repos.connections.get('adv-1'))?.syncToken).toBeNull();
         expect((await repos.connections.acquireLease('adv-1', 'B', at(MIN), at(6 * MIN)))?.lease?.owner).toBe('B');
         await fixture.dispose();
       });
 
-      it('aislamiento: el arrendamiento y los cambios de un asesor no afectan a otro', async () => {
+      it('la generación es monótona: sube tras liberar, tras vencer y tras readquirir; nunca se reutiliza', async () => {
         const { repos, fixture } = await world();
-        await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
-        await repos.connections.commit('adv-1', 'A', { syncToken: 'solo-1' });
-        expect((await repos.connections.get('adv-2'))?.syncToken).toBeNull();
-        expect((await repos.connections.acquireLease('adv-2', 'B', T0, at(5 * MIN)))?.lease?.owner).toBe('B');
+        const seen: number[] = [];
+        const take = async (owner: string, now: Date, until: Date) => {
+          const c = await repos.connections.acquireLease('adv-1', owner, now, until);
+          seen.push(c?.lease.generation ?? -1);
+          return c;
+        };
+        const c1 = await take('A', T0, at(MIN));
+        await repos.connections.release('adv-1', { owner: 'A', generation: c1?.lease.generation ?? -1 }); // liberado
+        await take('A', at(10), at(MIN)); // tras liberar
+        await take('B', at(2 * MIN), at(3 * MIN)); // tras vencer
+        const last = await take('A', at(4 * MIN), at(5 * MIN)); // tras vencer otra vez
+        await repos.connections.release('adv-1', { owner: 'A', generation: last?.lease.generation ?? -1 });
+        await take('C', at(6 * MIN), at(7 * MIN));
+        expect(seen).toEqual([1, 2, 3, 4, 5]);
         await fixture.dispose();
       });
 
-      it('concurrencia: N acquireLease con dueños distintos => exactamente uno gana', async () => {
+      it('aislamiento: el arrendamiento, la generación y los cambios de un asesor no afectan a otro', async () => {
+        const { repos, fixture } = await world();
+        await repos.connections.acquireLease('adv-1', 'A', T0, at(5 * MIN));
+        await repos.connections.commit('adv-1', { owner: 'A', generation: 1 }, { syncToken: 'solo-1' });
+        expect((await repos.connections.get('adv-2'))?.syncToken).toBeNull();
+        expect((await repos.connections.get('adv-2'))?.lease).toBeNull();
+        expect((await repos.connections.acquireLease('adv-2', 'B', T0, at(5 * MIN)))?.lease).toEqual({ owner: 'B', until: at(5 * MIN), generation: 1 });
+        await fixture.dispose();
+      });
+
+      it('concurrencia: N acquireLease con dueños distintos => exactamente uno gana (generación 1)', async () => {
         const { repos, fixture } = await world();
         const results = await Promise.all(
           Array.from({ length: N }, (_, i) => repos.connections.acquireLease('adv-1', `owner-${i}`, T0, at(5 * MIN))),
         );
         const winners = results.filter((r) => r !== undefined);
         expect(winners).toHaveLength(1);
-        expect((await repos.connections.get('adv-1'))?.lease?.owner).toBe(winners[0]?.lease?.owner);
+        expect(winners[0]?.lease.generation).toBe(1);
+        expect((await repos.connections.get('adv-1'))?.lease?.owner).toBe(winners[0]?.lease.owner);
         await fixture.dispose();
       });
 
       it('concurrencia: tras un cambio de titular, solo el nuevo puede confirmar', async () => {
         const { repos, fixture } = await world();
-        await repos.connections.acquireLease('adv-1', 'A', T0, at(MIN));
-        await repos.connections.acquireLease('adv-1', 'B', at(2 * MIN), at(7 * MIN));
+        const a = await repos.connections.acquireLease('adv-1', 'A', T0, at(MIN));
+        const b = await repos.connections.acquireLease('adv-1', 'B', at(2 * MIN), at(7 * MIN));
+        const refA = { owner: 'A', generation: a?.lease.generation ?? -1 };
+        const refB = { owner: 'B', generation: b?.lease.generation ?? -1 };
         const commits = await Promise.all([
-          repos.connections.commit('adv-1', 'A', { consecutiveFailures: 1 }),
-          repos.connections.commit('adv-1', 'B', { consecutiveFailures: 2 }),
-          repos.connections.commit('adv-1', 'A', { consecutiveFailures: 3 }),
+          repos.connections.commit('adv-1', refA, { consecutiveFailures: 1 }),
+          repos.connections.commit('adv-1', refB, { consecutiveFailures: 2 }),
+          repos.connections.commit('adv-1', refA, { consecutiveFailures: 3 }),
         ]);
         expect(commits).toEqual([false, true, false]);
         expect((await repos.connections.get('adv-1'))?.consecutiveFailures).toBe(2);
@@ -747,8 +814,16 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
         await fixture.dispose();
       });
 
+      it('sin tokens heredados (PostgreSQL): backfillLegacyKeyId no cambia nada y devuelve 0', async () => {
+        const { repos, fixture } = await world();
+        if (fixture.supportsLegacyTokens) return; // la memoria lo cubre en el caso siguiente
+        expect(await repos.bookingTokens.backfillLegacyKeyId('k1')).toBe(0);
+        await fixture.dispose();
+      });
+
       it('heredados sin keyId: cuentan como k1; backfill los asigna, es idempotente y verificable', async () => {
         const { repos, fixture, newRequest } = await world();
+        if (!fixture.supportsLegacyTokens) return; // PostgreSQL: key_id NOT NULL
         const r1 = await newRequest('u-1', 'adv-1');
         const r2 = await newRequest('u-2', 'adv-1');
         const legacy = tokenOf(r1.id, 'u-1', 'adv-1');
@@ -770,10 +845,154 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
 
     // -------------------------------------------------------------------- citas
     only('appointments')('appointments', () => {
-      it('save: inserta; repetir la misma pareja (asesor, proveedor, id) => conflict', async () => {
-        const { repos, fixture, newRequest } = await world();
+      const invariant = async (promise: Promise<unknown>): Promise<Error> => {
+        const error = await promise.then(
+          () => undefined,
+          (e: unknown) => e,
+        );
+        expect(error).toBeInstanceOf(AppointmentInvariantError);
+        return error as Error;
+      };
+
+      it('save: mismo id con OTRA pareja => conflict y la cita original no se sobrescribe', async () => {
+        const { repos, fixture } = await world();
+        const a = unmatchedOf('adv-1', { providerBookingId: 'ev-original' });
+        expect(await repos.appointments.save(a, null)).toBe('saved');
+        const intruder = unmatchedOf('adv-1', { id: a.id, providerBookingId: 'ev-otra-pareja' });
+        expect(await repos.appointments.save(intruder, null)).toBe('conflict');
+        expect(await repos.appointments.save({ ...intruder, advisorId: 'adv-2' }, null)).toBe('conflict'); // otro asesor, mismo id
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', 'ev-original')).toEqual(a);
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', 'ev-otra-pareja')).toBeUndefined();
+        expect(await repos.appointments.getByProviderId('adv-2', 'GOOGLE_CALENDAR', 'ev-otra-pareja')).toBeUndefined();
+        await fixture.dispose();
+      });
+
+      it('save: conflict precede a duplicate-active (misma pareja Y otra cita activa para la solicitud)', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
-        const a = linkedOf('adv-1', r.id);
+        const first = await newLinked(r);
+        expect(await repos.appointments.save(first, null)).toBe('saved');
+        const clash = await newLinked(r, { providerBookingId: first.providerBookingId }); // misma pareja que `first`
+        expect(await repos.appointments.save(clash, null)).toBe('conflict');
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', first.providerBookingId)).toEqual(first);
+        await fixture.dispose();
+      });
+
+      it('save: una actualización que crearía una segunda cita activa => duplicate-active y no cambia nada', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
+        const r = await newRequest('u-1', 'adv-1');
+        const active = await newLinked(r);
+        const cancelled = await newLinked(r, { bookingStatus: 'CANCELLED' });
+        expect(await repos.appointments.save(active, null)).toBe('saved');
+        expect(await repos.appointments.save(cancelled, null)).toBe('saved');
+        const revived: Appointment = { ...cancelled, version: 2, bookingStatus: 'BOOKED' };
+        expect(await repos.appointments.save(revived, 1)).toBe('duplicate-active');
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', cancelled.providerBookingId)).toEqual(cancelled);
+        await fixture.dispose();
+      });
+
+      it('save: la versión nueva se guarda tal como llega (no se exige expectedVersion + 1)', async () => {
+        const { repos, fixture } = await world();
+        const a = unmatchedOf('adv-1');
+        await repos.appointments.save(a, null);
+        expect(await repos.appointments.save({ ...a, version: 7 }, 1)).toBe('saved');
+        expect((await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', a.providerBookingId))?.version).toBe(7);
+        await fixture.dispose();
+      });
+
+      it('save: LINKED con solicitud o token inexistentes, de otro asesor o ajenos entre sí => AppointmentInvariantError sin datos', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
+        const r1 = await newRequest('u-1', 'adv-1');
+        const r2 = await newRequest('u-2', 'adv-2');
+        const good = await newLinked(r1);
+        const tokenOtherAdvisor = (await newLinked(r2)).tokenId;
+        const tokenOtherRequest = (await newLinked(await newRequest('u-3', 'adv-1'))).tokenId;
+        const centinela = 'CENTINELA-id-privado';
+        const bad: LinkedAppointment[] = [
+          { ...good, requestId: centinela }, // solicitud inexistente
+          { ...good, tokenId: centinela }, // token inexistente
+          { ...good, requestId: r2.id, tokenId: tokenOtherAdvisor }, // solicitud y token de OTRO asesor
+          { ...good, tokenId: tokenOtherAdvisor }, // token de otro asesor
+          { ...good, tokenId: tokenOtherRequest }, // token de otra solicitud (mismo asesor)
+        ];
+        for (const candidate of bad) {
+          const error = await invariant(repos.appointments.save(candidate, null));
+          expect(JSON.stringify([error.message, error.name])).not.toContain(centinela);
+          expect(error.message).not.toContain(r1.id);
+        }
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', good.providerBookingId)).toBeUndefined();
+        expect(await repos.appointments.save(good, null)).toBe('saved'); // nada quedó a medias
+        await fixture.dispose();
+      });
+
+      it('save: una actualización no puede cambiar el tipo de enlace, la solicitud ni el token (identidad inmutable)', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
+        const r1 = await newRequest('u-1', 'adv-1');
+        const r2 = await newRequest('u-2', 'adv-1');
+        const a = await newLinked(r1);
+        const other = await newLinked(r2);
+        await repos.appointments.save(a, null);
+        await invariant(repos.appointments.save({ ...a, version: 2, requestId: r2.id, tokenId: other.tokenId }, 1));
+        await invariant(repos.appointments.save({ ...a, version: 2, tokenId: other.tokenId }, 1));
+        await invariant(repos.appointments.save({ ...a, version: 2, requestId: r2.id }, 1));
+        const asUnmatched = unmatchedOf('adv-1', { id: a.id, providerBookingId: a.providerBookingId, version: 2 });
+        await invariant(repos.appointments.save(asUnmatched, 1));
+        const u = unmatchedOf('adv-1');
+        await repos.appointments.save(u, null);
+        await invariant(repos.appointments.save({ ...(await newLinked(r2)), id: u.id, providerBookingId: u.providerBookingId, version: 2 }, 1));
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', a.providerBookingId)).toEqual(a);
+        expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', u.providerBookingId)).toEqual(u);
+        await fixture.dispose();
+      });
+
+      it('save: con versión obsoleta gana conflict aunque la identidad cambie (carrera legítima, no error)', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
+        const r1 = await newRequest('u-1', 'adv-1');
+        const r2 = await newRequest('u-2', 'adv-1');
+        const a = await newLinked(r1);
+        const other = await newLinked(r2);
+        await repos.appointments.save(a, null);
+        expect(await repos.appointments.save({ ...a, version: 3, requestId: r2.id, tokenId: other.tokenId }, 2)).toBe('conflict');
+        await fixture.dispose();
+      });
+
+      it('concurrencia: N actualizaciones con la misma versión esperada => una saved, el resto conflict', async () => {
+        const { repos, fixture } = await world();
+        const a = unmatchedOf('adv-1');
+        await repos.appointments.save(a, null);
+        const results = await Promise.all(
+          Array.from({ length: N }, (_, i) => repos.appointments.save({ ...a, version: 2, providerEtag: `"e${i}"` }, 1)),
+        );
+        expect(results.filter((x) => x === 'saved')).toHaveLength(1);
+        expect(results.filter((x) => x === 'conflict')).toHaveLength(N - 1);
+        await fixture.dispose();
+      });
+
+      it('listUpcomingActive: estricto (start > from) y ordenada por inicio y luego id, ascendente', async () => {
+        const { repos, fixture } = await world();
+        const early = unmatchedOf('adv-1', { id: 'z-late-id', startAtUTC: at(2 * 60 * MIN) });
+        const tieA = unmatchedOf('adv-1', { id: 'a-tie', startAtUTC: at(3 * 60 * MIN) });
+        const tieB = unmatchedOf('adv-1', { id: 'b-tie', startAtUTC: at(3 * 60 * MIN) });
+        const exactlyFrom = unmatchedOf('adv-1', { id: 'exacta', startAtUTC: at(60 * MIN) });
+        for (const a of [tieB, early, exactlyFrom, tieA]) await repos.appointments.save(a, null);
+        const ids = (await repos.appointments.listUpcomingActive('adv-1', at(60 * MIN))).map((a) => a.id);
+        expect(ids).toEqual(['z-late-id', 'a-tie', 'b-tie']);
+        await fixture.dispose();
+      });
+
+            it('lo devuelto es una copia: modificarlo no altera lo almacenado', async () => {
+        const { repos, fixture } = await world();
+        const a = await repos.advisors.get('adv-1');
+        if (!a) throw new Error('falta');
+        a.status = 'INACTIVE';
+        expect((await repos.advisors.get('adv-1'))?.status).toBe('ACTIVE');
+        await fixture.dispose();
+      });
+
+      it('save: inserta; repetir la misma pareja (asesor, proveedor, id) => conflict', async () => {
+        const { repos, fixture, newRequest, newLinked } = await world();
+        const r = await newRequest('u-1', 'adv-1');
+        const a = await newLinked(r);
         expect(await repos.appointments.save(a, null)).toBe('saved');
         expect(await repos.appointments.save({ ...a, id: uid('appt') }, null)).toBe('conflict');
         expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', a.providerBookingId)).toEqual(a);
@@ -781,9 +1000,9 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
       });
 
       it('save: actualizar exige la versión esperada; versión distinta o cita inexistente => conflict', async () => {
-        const { repos, fixture, newRequest } = await world();
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
-        const a = linkedOf('adv-1', r.id);
+        const a = await newLinked(r);
         await repos.appointments.save(a, null);
         const v2: Appointment = { ...a, version: 2, bookingStatus: 'CANCELLED' };
         expect(await repos.appointments.save(v2, 1)).toBe('saved');
@@ -812,11 +1031,11 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
       });
 
       it('una cita UNMATCHED no ocupa la solicitud: findActiveLinkedByRequest solo ve LINKED y BOOKED', async () => {
-        const { repos, fixture, newRequest } = await world();
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
         await repos.appointments.save(unmatchedOf('adv-1'), null);
         expect(await repos.appointments.findActiveLinkedByRequest(r.id)).toBeUndefined();
-        const linked = linkedOf('adv-1', r.id);
+        const linked = await newLinked(r);
         await repos.appointments.save(linked, null);
         expect((await repos.appointments.findActiveLinkedByRequest(r.id))?.id).toBe(linked.id);
         await repos.appointments.save({ ...linked, version: 2, bookingStatus: 'CANCELLED' }, 1);
@@ -825,26 +1044,26 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
       });
 
       it('duplicate-active: una segunda LINKED y BOOKED para la solicitud; se permite si la primera se canceló', async () => {
-        const { repos, fixture, newRequest } = await world();
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
-        const first = linkedOf('adv-1', r.id);
+        const first = await newLinked(r);
         expect(await repos.appointments.save(first, null)).toBe('saved');
-        const second = linkedOf('adv-1', r.id);
+        const second = await newLinked(r);
         expect(await repos.appointments.save(second, null)).toBe('duplicate-active');
         expect(await repos.appointments.getByProviderId('adv-1', 'GOOGLE_CALENDAR', second.providerBookingId)).toBeUndefined();
         // actualizar la propia cita no cuenta como duplicado de sí misma
-        expect(await repos.appointments.save({ ...first, version: 2, startAtUTC: at(48 * 60 * MIN) }, 1)).toBe('saved');
+        expect(await repos.appointments.save({ ...first, version: 2, startAtUTC: at(48 * 60 * MIN), endAtUTC: at(48 * 60 * MIN + 30 * MIN) }, 1)).toBe('saved');
         await repos.appointments.save({ ...first, version: 3, bookingStatus: 'CANCELLED' }, 2);
         expect(await repos.appointments.save(second, null)).toBe('saved');
         await fixture.dispose();
       });
 
       it('concurrencia: N citas LINKED y BOOKED para la misma solicitud => exactamente una se guarda', async () => {
-        const { repos, fixture, newRequest } = await world();
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
-        const results = await Promise.all(
-          Array.from({ length: N }, () => repos.appointments.save(linkedOf('adv-1', r.id), null)),
-        );
+        const candidates = [];
+        for (let i = 0; i < N; i++) candidates.push(await newLinked(r));
+        const results = await Promise.all(candidates.map((c) => repos.appointments.save(c, null)));
         expect(results.filter((x) => x === 'saved')).toHaveLength(1);
         expect(results.filter((x) => x === 'duplicate-active')).toHaveLength(N - 1);
         await fixture.dispose();
@@ -902,17 +1121,17 @@ export function repositoryContract(name: string, create: () => Promise<ContractF
       });
 
       it('listUpcomingActive: solo futuras y no canceladas, de cualquier vínculo; aislada por asesor', async () => {
-        const { repos, fixture, newRequest } = await world();
+        const { repos, fixture, newRequest, newLinked } = await world();
         const r = await newRequest('u-1', 'adv-1');
         const future = unmatchedOf('adv-1', { startAtUTC: at(10 * 60 * MIN) });
         const past = unmatchedOf('adv-1', { startAtUTC: at(-10 * 60 * MIN), endAtUTC: at(-10 * 60 * MIN + MIN) });
         const cancelled = unmatchedOf('adv-1', { startAtUTC: at(11 * 60 * MIN), providerStatus: 'CANCELLED' });
-        const linked = linkedOf('adv-1', r.id, { startAtUTC: at(12 * 60 * MIN) });
-        const linkedCancelled = linkedOf('adv-1', uid('sin-uso'), { startAtUTC: at(13 * 60 * MIN), bookingStatus: 'CANCELLED' });
-        const other = unmatchedOf('adv-2', { startAtUTC: at(10 * 60 * MIN) });
-        // La solicitud de `linkedCancelled` debe existir (clave foránea): la creamos de verdad.
+        const linked = await newLinked(r, { startAtUTC: at(12 * 60 * MIN) });
+        // La solicitud y el token de `linkedCancelled` deben existir (clave foránea): se crean de verdad.
         const rc = await newRequest('u-2', 'adv-1');
-        for (const a of [future, past, cancelled, linked, { ...linkedCancelled, requestId: rc.id }, other]) {
+        const linkedCancelled = await newLinked(rc, { startAtUTC: at(13 * 60 * MIN), bookingStatus: 'CANCELLED' });
+        const other = unmatchedOf('adv-2', { startAtUTC: at(10 * 60 * MIN) });
+        for (const a of [future, past, cancelled, linked, linkedCancelled, other]) {
           await repos.appointments.save(a, null);
         }
         const ids = (await repos.appointments.listUpcomingActive('adv-1', T0)).map((a) => a.id).sort();

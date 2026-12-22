@@ -9,6 +9,7 @@ import type {
   Consent,
   ConnectionStatus,
   ConsultationRequest,
+  LeasedConnection,
   LinkedAppointment,
   RequestStatus,
 } from './domain/types.js';
@@ -94,23 +95,45 @@ export interface SyncPatch {
   consecutiveFailures?: number;
 }
 
+/** Identifica un arrendamiento concreto: propietario y generación. */
+export interface LeaseRef {
+  readonly owner: string;
+  readonly generation: number;
+}
+
+/**
+ * Una cita viola una invariante de identidad o de asesor (referencias de otro asesor, solicitud o
+ * token inexistentes, o cambio de enlace, solicitud o token en una actualización). Es un error de
+ * programación, no una carrera: no lleva datos ni identificadores.
+ */
+export class AppointmentInvariantError extends Error {
+  constructor() {
+    super('La cita viola una invariante de identidad o de asesor.');
+    this.name = 'AppointmentInvariantError';
+  }
+}
+
 export interface CalendarConnectionRepository {
   get(advisorId: string): Promise<CalendarConnection | undefined>;
 
   /**
-   * Atómica. Toma el arrendamiento si no existe o venció y devuelve la conexión. Devuelve
-   * `undefined` si no hay conexión o si otro ciclo tiene un arrendamiento vigente.
+   * Atómica. Toma el arrendamiento si no existe, fue liberado o venció (`until <= now`), incrementa
+   * la generación (monótona, nunca se reutiliza) y devuelve la conexión con `lease.generation`.
+   * Devuelve `undefined` si no hay conexión o si otro ciclo tiene un arrendamiento vigente.
    */
-  acquireLease(advisorId: string, owner: string, now: Date, until: Date): Promise<CalendarConnection | undefined>;
+  acquireLease(advisorId: string, owner: string, now: Date, until: Date): Promise<LeasedConnection | undefined>;
 
   /**
-   * Atómica y con barrera (fencing): solo aplica el cambio si `owner` sigue siendo el titular del
-   * arrendamiento. Devuelve `false` si otro ciclo lo tomó, y entonces no cambia nada.
+   * Atómica y con barrera (fencing): solo aplica el cambio si el arrendamiento sigue siendo el
+   * indicado (mismo propietario y misma generación) y no fue liberado. NO comprueba la caducidad:
+   * un ciclo cuyo arrendamiento venció pero nadie reemplazó puede confirmar, porque solo los titulares
+   * escriben la fila y, si la generación no cambió, nadie más lo ha hecho. Devuelve `false` si otro
+   * ciclo lo tomó o si fue liberado, y entonces no cambia nada.
    */
-  commit(advisorId: string, owner: string, patch: SyncPatch): Promise<boolean>;
+  commit(advisorId: string, lease: LeaseRef, patch: SyncPatch): Promise<boolean>;
 
-  /** Libera el arrendamiento solo si `owner` es el titular. */
-  release(advisorId: string, owner: string): Promise<void>;
+  /** Libera el arrendamiento solo si coinciden propietario y generación. Idempotente; no toca la generación. */
+  release(advisorId: string, lease: LeaseRef): Promise<void>;
 }
 
 export interface BookingTokenRepository {
@@ -157,16 +180,25 @@ export interface AppointmentRepository {
   findActiveLinkedByRequest(requestId: string): Promise<LinkedAppointment | undefined>;
 
   /**
-   * Atómica. `expectedVersion === null` inserta (`conflict` si ya existe la pareja asesor,
-   * proveedor, id). Con número, actualiza solo si la versión guardada coincide (`conflict` si no).
-   * Rechaza (`duplicate-active`) dejar dos citas `LINKED` y `BOOKED` para la misma solicitud.
+   * Atómica. Reglas (iguales en toda implementación):
+   * - `expectedVersion === null` inserta: `conflict` si ya existe la pareja (asesor, proveedor, id
+   *   externo) O el `id`; nunca sobrescribe.
+   * - Con número, actualiza la cita con ese `id` y esa pareja solo si su versión guardada coincide
+   *   (`conflict` si no existe o la versión difiere). La versión nueva se guarda tal como llega: no se
+   *   exige `expectedVersion + 1`.
+   * - `conflict` precede a `duplicate-active`. `duplicate-active` rechaza dejar dos citas `LINKED` y
+   *   `BOOKED` para la misma solicitud. Ambos son resultados de negocio y no cambian nada.
+   * - Lanza `AppointmentInvariantError` (sin datos) si una cita `LINKED` nueva referencia una solicitud o
+   *   un token inexistentes, de otro asesor o que no se corresponden; o si una actualización cambia el
+   *   tipo de enlace, la solicitud o el token (identidad inmutable). Se evalúa antes que `conflict` en
+   *   inserciones y después en actualizaciones (una versión obsoleta es `conflict`).
    */
   save(appointment: Appointment, expectedVersion: number | null): Promise<SaveAppointmentResult>;
 
   /** Más recientes primero; orden estable por (inicio, id) y siempre dentro de un asesor. */
   listByAdvisor(advisorId: string, page: AppointmentPage): Promise<Appointment[]>;
 
-  /** Citas no canceladas que empiezan después de `from`, para conciliar tras un 410. */
+  /** Citas no canceladas que empiezan después de `from` (estricto), orden (inicio, id) ascendente, para conciliar tras un 410. */
   listUpcomingActive(advisorId: string, from: Date): Promise<Appointment[]>;
 }
 

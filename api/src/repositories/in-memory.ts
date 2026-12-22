@@ -117,6 +117,12 @@ export class InMemoryConsultationRequestRepository implements ConsultationReques
       .map(copy);
   }
 
+  /** Uso interno de las implementaciones en memoria (lectura SÍNCRONA, para no ceder el turno). */
+  peek(id: string): ConsultationRequest | undefined {
+    const found = this.items.get(id);
+    return found && copy(found);
+  }
+
   async findByIdempotencyKey(userId: string, key: string): Promise<ConsultationRequest | undefined> {
     const id = this.byKey.get(`${userId}:${key}`);
     const found = id ? this.items.get(id) : undefined;
@@ -161,12 +167,14 @@ export interface InMemoryRepositories extends Repositories {
 }
 
 export function createInMemoryRepositories(): InMemoryRepositories {
+  const requests = new InMemoryConsultationRequestRepository();
+  const bookingTokens = new InMemoryBookingTokenRepository();
   return {
     advisors: new InMemoryAdvisorRepository(),
     consents: new InMemoryConsentRepository(),
-    requests: new InMemoryConsultationRequestRepository(),
+    requests,
     connections: new InMemoryCalendarConnectionRepository(),
-    bookingTokens: new InMemoryBookingTokenRepository(),
-    appointments: new InMemoryAppointmentRepository(),
+    bookingTokens,
+    appointments: new InMemoryAppointmentRepository({ request: (id) => requests.peek(id), token: (id) => bookingTokens.peek(id) }),
   };
 }

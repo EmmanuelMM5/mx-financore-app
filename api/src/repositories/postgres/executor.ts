@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { ConsentInvariantError } from '../../repositories.js';
+import { AppointmentInvariantError, ConsentInvariantError } from '../../repositories.js';
 
 /**
  * Ejecutor de transacciones de los adaptadores PostgreSQL (FA-03 B1.2).
@@ -68,7 +68,7 @@ export class PgExecutor {
       let discard = false;
       let failure: unknown;
       try {
-        await client.query('BEGIN');
+        await client.query('BEGIN ISOLATION LEVEL READ COMMITTED'); // explícito: las reglas de bloqueo lo suponen
         const result = await fn({ query: (sql, params = []) => client.query(sql, params as unknown[]) as never });
         await client.query('COMMIT');
         return result;
@@ -85,7 +85,7 @@ export class PgExecutor {
       }
 
       // Solo se llega aquí por un fallo (el éxito retornó arriba). El cliente ya fue liberado.
-      if (failure instanceof PersistenceError || failure instanceof ConsentInvariantError) throw failure;
+      if (failure instanceof PersistenceError || failure instanceof ConsentInvariantError || failure instanceof AppointmentInvariantError) throw failure;
       const code = sqlState(failure);
       if (!RETRYABLE.has(code) || attempt >= MAX_ATTEMPTS) throw new PersistenceError(code);
       await new Promise((r) => setTimeout(r, 5 * attempt + Math.floor(Math.random() * 10)));

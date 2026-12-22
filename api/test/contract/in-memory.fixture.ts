@@ -12,6 +12,7 @@ export async function createInMemoryFixture(): Promise<ContractFixture> {
     async seedConnection(connection) {
       repos.connections.seed(connection);
     },
+    supportsLegacyTokens: true,
     async seedLegacyToken(token) {
       repos.bookingTokens.seedLegacy(token);
     },

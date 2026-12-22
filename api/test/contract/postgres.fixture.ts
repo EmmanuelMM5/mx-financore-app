@@ -46,8 +46,9 @@ export async function createPostgresFixture(): Promise<ContractFixture> {
       );
     },
 
+    supportsLegacyTokens: false, // key_id NOT NULL: no existen tokens heredados
     async seedLegacyToken() {
-      throw new Error('Los tokens de reserva se implementan en B1.3.');
+      throw new Error('PostgreSQL no admite tokens sin keyId (key_id NOT NULL).');
     },
 
     async dispose() {

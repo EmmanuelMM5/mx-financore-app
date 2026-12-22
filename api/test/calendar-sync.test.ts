@@ -365,18 +365,33 @@ describe('idempotencia y concurrencia', () => {
     const repo = w.repos.connections;
     const t0 = new Date('2027-03-01T12:00:00Z');
     const old = await repo.acquireLease('adv-1', 'viejo', t0, new Date(t0.getTime() + 1000));
-    expect(old).toBeDefined();
+    expect(old?.lease.generation).toBe(1);
     expect(await repo.acquireLease('adv-1', 'otro', new Date(t0.getTime() + 500), new Date(t0.getTime() + 5000))).toBeUndefined();
     const taken = await repo.acquireLease('adv-1', 'nuevo', new Date(t0.getTime() + 2000), new Date(t0.getTime() + 9000));
-    expect(taken).toBeDefined();
-    expect(await repo.commit('adv-1', 'viejo', { syncToken: 'robado' })).toBe(false);
-    expect(await repo.commit('adv-1', 'nuevo', { syncToken: 'bueno' })).toBe(true);
+    expect(taken?.lease.generation).toBe(2);
+    expect(await repo.commit('adv-1', { owner: 'viejo', generation: 1 }, { syncToken: 'robado' })).toBe(false);
+    expect(await repo.commit('adv-1', { owner: 'nuevo', generation: 2 }, { syncToken: 'bueno' })).toBe(true);
     expect(repo.snapshot('adv-1').syncToken).toBe('bueno');
   });
 
   it('dos solicitudes simultáneas de vincular la misma solicitud: solo una gana', async () => {
     const w = syncWorld();
     const { req, code } = await ready(w);
+    const mkToken = (id: string, hash: string) => ({
+      id,
+      requestId: req.id,
+      userId: 'user-a',
+      advisorId: 'adv-1',
+      hash,
+      keyId: 'k1',
+      status: 'ACTIVE' as const,
+      revokedReason: null,
+      issuedAt: new Date('2027-03-01T12:00:00Z'),
+      expiresAt: new Date('2027-03-04T12:00:00Z'),
+      linkedAt: null,
+    });
+    await w.repos.bookingTokens.issue(mkToken('t1', 'hash-t1'));
+    await w.repos.bookingTokens.issue(mkToken('t2', 'hash-t2'));
     const base = {
       advisorId: 'adv-1',
       provider: 'GOOGLE_CALENDAR' as const,
@@ -388,7 +403,7 @@ describe('idempotencia y concurrencia', () => {
       version: 1,
       link: 'LINKED' as const,
       requestId: req.id,
-      tokenId: 't',
+      tokenId: 't1',
       bookingStatus: 'BOOKED' as const,
       confirmationStatus: 'PENDING' as const,
       welcomeStatus: 'PENDING' as const,
@@ -396,7 +411,7 @@ describe('idempotencia y concurrencia', () => {
     void code;
     const results = await Promise.all([
       w.repos.appointments.save({ ...base, id: 'a1', providerBookingId: 'p1' }, null),
-      w.repos.appointments.save({ ...base, id: 'a2', providerBookingId: 'p2' }, null),
+      w.repos.appointments.save({ ...base, id: 'a2', providerBookingId: 'p2', tokenId: 't2' }, null),
     ]);
     expect(results.sort()).toEqual(['duplicate-active', 'saved']);
   });

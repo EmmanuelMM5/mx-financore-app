@@ -195,13 +195,4 @@ describe.skipIf(!DB_TESTS_CONFIGURED)('adaptadores PostgreSQL (financore_test, e
     await closeClient(raw);
     await pool.end();
   });
-
-  it('los repositorios de B1.3 fallan de forma explícita', async () => {
-    const { pool, repos, raw } = await world();
-    expect(() => (repos.connections as unknown as Record<string, unknown>).cualquiera).toThrow(/B1\.3/);
-    expect(() => (repos.bookingTokens as unknown as Record<string, unknown>).cualquiera).toThrow(/B1\.3/);
-    expect(() => (repos.appointments as unknown as Record<string, unknown>).cualquiera).toThrow(/B1\.3/);
-    await closeClient(raw);
-    await pool.end();
-  });
 });
