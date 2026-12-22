@@ -78,15 +78,24 @@ No pegar enlaces reales de asesores en el repositorio ni en pruebas.
 Solo con mocks: no hay OAuth, llamadas a Google, planificador ni infraestructura. Ver `docs/ARCHITECTURE.md` §8.1 punto 8.
 
 - Emisión: `POST /v1/consultation-requests/{id}/booking-token` (dueño de la solicitud). Lectura del asesor: `GET /v1/advisor/appointments` (cursor opaco, máx. 200). Estado de la conexión: `GET /v1/advisors/{id}/calendar-connection` (propietario o `platform_admin`, sin credenciales).
-- Configuración: `BOOKING_TOKEN_HMAC_KEY` (>= 32 caracteres, sin valor por omisión) y `BOOKING_TOKEN_TTL_HOURS` (1 a 720, 72 por omisión).
+- Configuración: `BOOKING_TOKEN_HMAC_KEY` (>= 32 caracteres, sin valor por omisión; equivale a la clave `k1`) o, para rotar, `BOOKING_TOKEN_HMAC_KEYS` (JSON `{id: clave}`) con `BOOKING_TOKEN_HMAC_ACTIVE_KEY_ID`; `BOOKING_TOKEN_TTL_HOURS` (1 a 720, 72 por omisión); `CALENDAR_MAX_STALENESS_MINUTES` (15 a 10080, 1440 por omisión) y `CALENDAR_FIRST_SYNC_GRACE_MINUTES` (5 a 1440, 60 por omisión; solo seguimiento operativo).
 - Motor: `src/domain/calendar-sync.ts`. Un ciclo por conexión (arrendamiento con dueño); `syncToken` avanza solo tras procesar y guardar todas las páginas; 410 fuerza una sincronización completa y una conciliación que verifica con `getEvent` y nunca cancela por simple ausencia; `AUTH_FAILED` pasa la conexión a `NEEDS_REAUTH` y apaga la vista de reservas (`available: false`, sin revelar la causa).
 - Una conexión rota o deshabilitada no se confunde con ausencia de horarios para el asesor: lo ve en `calendar-connection`. El cliente recibe la misma respuesta de siempre.
-- Sin conexión registrada, `available` no cambia (no hay aún flujo para conectar). En la Fase B debe exigirse una conexión `ACTIVE`.
+- **Fase B2:** solo una conexión operativa (`ACTIVE`, con primera sincronización exitosa y reciente) ofrece reservas y emite códigos (`bookingConnectionState`). Conexión ausente, `NEEDS_REAUTH`, `DISABLED`, sin primera sincronización (incluso dentro del plazo de gracia, que solo sirve de seguimiento) o atrasada => `available=false` idéntico y 409 uniforme. No existe interruptor para desactivar la exigencia. Con `npm run dev` y sin conexiones, ningún asesor aparece disponible.
+- **B2 no debe desplegarse aislada:** antes de usarla con asesores reales deben existir sincronización real y periódica y persistencia; sin ellas ninguna conexión se refresca y todas pasan a atrasadas a las 24 h.
+- **Rotación de claves HMAC:** cada token guarda su `keyId`. Procedimiento: (1) migrar los tokens heredados sin `keyId` a `k1` (`backfillLegacyKeyId`) **antes** de activar la rotación en un entorno persistente; (2) añadir `k2` al llavero y marcarla activa, conservando `k1`; (3) retirar `k1` solo cuando no queden tokens utilizables con ella: el arranque falla si se retira una clave con tokens vigentes (`assertKeyringRetainsUsableTokens`; el error nombra solo el `keyId`). Nada de esto se registra en logs.
 - Un evento cuyo código no se puede validar queda `UNMATCHED` y nunca `BOOKED`. Sin `event.created` queda `PENDING_VALIDATION`.
 
+### Pendientes para B1 (persistencia PostgreSQL)
+- Persistir `keyId` en cada token (columna obligatoria tras la migración).
+- Migración idempotente de tokens heredados sin `keyId` a `k1`, ejecutada antes de activar la rotación.
+- Comprobar claves utilizables contra PostgreSQL (`countUsableByKeyId`) en el arranque, antes de retirar una clave.
+- Restricciones transaccionales: unicidad de cita activa por solicitud, arrendamiento y transiciones atómicas.
+- **B2 no debe desplegarse de forma aislada** antes de contar con sincronización real y periódica y persistencia.
+
 ### Pendientes de Fase B (obligatorios antes de un piloto con Google real)
-1. **Conexión `ACTIVE` obligatoria:** hoy, sin conexión registrada, `available` no cambia. Debe exigirse una conexión `ACTIVE` para ofrecer reservas y emitir códigos.
-2. **Rotación de claves HMAC:** cambiar `BOOKING_TOKEN_HMAC_KEY` invalida en silencio los códigos emitidos. Hace falta un identificador de versión de clave y verificación con claves anteriores durante la transición.
+1. ~~Conexión `ACTIVE` obligatoria~~ — **hecho en B2** (con primera sincronización exitosa y antigüedad máxima).
+2. ~~Rotación de claves HMAC~~ — **hecho en B2** (`keyId`, llavero, migración de heredados y control de retiro). Falta guardar las claves en Secret Manager (B5/B6).
 3. **Persistencia transaccional:** la unicidad por solicitud, el arrendamiento y las transiciones atómicas deben respaldarse con transacciones o restricciones de unicidad (Firestore o PostgreSQL, aún sin decidir).
 4. **Validación del formato real de Google Calendar:** el campo «Código de reserva» en `description`, el significado de `created`, el comportamiento de una reprogramación y la compatibilidad de `fields` con `syncToken`.
 5. **OAuth de solo lectura:** flujo con PKCE y `state`, scope mínimo verificado, bóveda de credenciales cifradas, revocación y reautorización.

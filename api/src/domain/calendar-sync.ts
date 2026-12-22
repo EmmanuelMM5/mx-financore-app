@@ -2,7 +2,7 @@ import type { CalendarSyncSource, ConnectionRef, ProviderEvent } from '../provid
 import type { Repositories } from '../repositories.js';
 import type { Clock } from '../shared/clock.js';
 import { newId } from '../shared/ids.js';
-import { CLOCK_SKEW_MS, hashBookingCode } from './booking-token.js';
+import { CLOCK_SKEW_MS, findTokenByCode, type HmacKeyring } from './booking-token.js';
 import {
   OPEN_REQUEST_STATUSES,
   type Appointment,
@@ -36,8 +36,8 @@ export interface SyncDeps {
   repos: Repositories;
   clock: Clock;
   source: CalendarSyncSource;
-  /** null = sin clave: no se puede correlacionar nada, el ciclo no se ejecuta. */
-  hmacKey: string | null;
+  /** null = sin claves: no se puede correlacionar nada, el ciclo no se ejecuta. */
+  keyring: HmacKeyring | null;
   report: (report: SyncReport) => void;
   leaseMs?: number;
 }
@@ -84,7 +84,7 @@ export async function runCalendarSync(deps: SyncDeps, advisorId: string): Promis
   };
 
   const known = await deps.repos.connections.get(advisorId);
-  if (!known || known.status !== 'ACTIVE' || deps.hmacKey === null) return finish('SKIPPED');
+  if (!known || known.status !== 'ACTIVE' || deps.keyring === null) return finish('SKIPPED');
 
   const owner = newId();
   const start = deps.clock.now();
@@ -295,16 +295,16 @@ type Verdict =
   | { kind: 'PENDING' };
 
 async function classify(ctx: Ctx, event: ProviderEvent): Promise<Verdict> {
-  const { repos, clock, hmacKey } = ctx.deps;
+  const { repos, clock, keyring } = ctx.deps;
   const advisorId = ctx.ref.advisorId;
   const code = event.code;
   if (code.kind === 'EMPTY') return { kind: 'UNMATCHED', reason: 'NO_CODE' };
   if (code.kind === 'AMBIGUOUS') return { kind: 'UNMATCHED', reason: 'AMBIGUOUS' };
-  if (code.kind !== 'VALUE' || hmacKey === null) return { kind: 'UNMATCHED', reason: 'CODE_NOT_RECOGNIZED' };
+  if (code.kind !== 'VALUE' || keyring === null) return { kind: 'UNMATCHED', reason: 'CODE_NOT_RECOGNIZED' };
   const notRecognized: Verdict = { kind: 'UNMATCHED', reason: 'CODE_NOT_RECOGNIZED' };
 
   // El token se busca solo entre los de ESTE asesor: el de otro asesor es igual que uno inexistente.
-  const token = await repos.bookingTokens.findByHash(advisorId, hashBookingCode(code.value, hmacKey));
+  const token = await findTokenByCode(repos, keyring, advisorId, code.value);
   if (!token || token.status === 'REVOKED') return notRecognized;
 
   // Sin `created` confiable no se valida la caducidad ni se sustituye por `updated`.

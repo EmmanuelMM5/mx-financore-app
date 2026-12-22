@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { MockCalendarProvider } from '../src/providers/mocks.js';
-import { toClientBookingView } from '../src/domain/booking-config.js';
+import { DEFAULT_CONNECTION_LIMITS, toClientBookingView } from '../src/domain/booking-config.js';
 import { bearer, NOW, seedBookingConfig, setup } from './helpers.js';
 
 type App = ReturnType<typeof setup>['app'];
@@ -305,7 +305,7 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
   it('available=false si el asesor no tiene configuración', async () => {
     const { repos } = setup();
     const advisor = (await repos.advisors.get('adv-off'))!;
-    const view = toClientBookingView(advisor, new MockCalendarProvider(null));
+    const view = toClientBookingView(advisor, new MockCalendarProvider(null), await repos.connections.get('adv-off'), new Date(NOW), DEFAULT_CONNECTION_LIMITS);
     expect(view).toMatchObject({ available: false, provider: null, bookingPageUrl: null, timezone: null });
   });
 
@@ -314,7 +314,7 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
     const advisor = (await repos.advisors.get('adv-1'))!;
     advisor.status = 'INACTIVE';
     expect(advisor.bookingConfig?.enabled).toBe(true);
-    const view = toClientBookingView(advisor, new MockCalendarProvider(null));
+    const view = toClientBookingView(advisor, new MockCalendarProvider(null), await repos.connections.get('adv-1'), new Date(NOW), DEFAULT_CONNECTION_LIMITS);
     expect(view).toEqual({
       advisorId: 'adv-1',
       available: false,
@@ -327,10 +327,11 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
   it('Advisor.status y bookingConfig.enabled son independientes', async () => {
     const { repos } = setup();
     const advisor = (await repos.advisors.get('adv-1'))!;
+    const conn = await repos.connections.get('adv-1');
     advisor.bookingConfig = { ...seedBookingConfig('adv-1'), enabled: false };
-    expect(toClientBookingView(advisor, new MockCalendarProvider(null)).available).toBe(false);
+    expect(toClientBookingView(advisor, new MockCalendarProvider(null), conn, new Date(NOW), DEFAULT_CONNECTION_LIMITS).available).toBe(false);
     advisor.bookingConfig.enabled = true;
-    expect(toClientBookingView(advisor, new MockCalendarProvider(null)).available).toBe(true);
+    expect(toClientBookingView(advisor, new MockCalendarProvider(null), conn, new Date(NOW), DEFAULT_CONNECTION_LIMITS).available).toBe(true);
   });
 
   it('un consentimiento revocado deja de dar acceso a la vista', async () => {

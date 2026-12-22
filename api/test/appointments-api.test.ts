@@ -191,11 +191,11 @@ describe('GET /v1/advisors/{id}/booking — conexión y available', () => {
   const view = (w: World, token = 'tok-a') =>
     w.app.inject({ method: 'GET', url: '/v1/advisors/adv-1/booking', headers: bearer(token) });
 
-  it('conexión ACTIVE o sin conexión registrada: available=true', async () => {
+  it('conexión operativa: available=true; sin conexión registrada: available=false', async () => {
     const w = syncWorld();
     expect((await view(w)).json().available).toBe(true);
     w.repos.connections.remove('adv-1');
-    expect((await view(w)).json().available).toBe(true);
+    expect((await view(w)).json().available).toBe(false);
   });
 
   it('NEEDS_REAUTH y DISABLED => available=false con la misma respuesta que configuración ausente', async () => {

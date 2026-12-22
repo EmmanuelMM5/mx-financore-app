@@ -4,6 +4,7 @@ import { requireUser, type AuthContext } from '../shared/auth.js';
 import type { Clock } from '../shared/clock.js';
 import { bookingUnavailable, featureDisabled, notFound } from '../shared/errors.js';
 import { newId } from '../shared/ids.js';
+import { isBookingConnectionOperational, type ConnectionLimits } from './booking-config.js';
 import { OPEN_REQUEST_STATUSES, type BookingToken } from './types.js';
 
 // Alfabeto Crockford base32 (sin I, L, O, U). 26 símbolos x 5 bits = 130 bits >= 128 bits.
@@ -15,10 +16,53 @@ const CODE_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 /** Tolerancia entre el reloj de FinanCore y el de Google al comparar emisión y creación. */
 export const CLOCK_SKEW_MS = 5 * 60 * 1000;
 
+/** Clave de los tokens anteriores al versionado. */
+export const LEGACY_KEY_ID = 'k1';
+
+/** Claves HMAC aceptadas. Se emite con `activeId`; se valida con cualquiera del llavero. */
+export interface HmacKeyring {
+  activeId: string;
+  keys: ReadonlyMap<string, string>;
+}
+
 export interface BookingTokenSettings {
   /** null = emisión desactivada (sin valor por omisión). */
-  hmacKey: string | null;
+  keyring: HmacKeyring | null;
   ttlMs: number;
+}
+
+export const tokenKeyId = (token: { keyId?: string }): string => token.keyId ?? LEGACY_KEY_ID;
+
+/**
+ * Busca el token de un código dentro de un asesor probando cada clave del llavero. Solo vale si
+ * el token fue emitido con la clave que produjo el hash. Un token cuya clave se retiró no se encuentra.
+ */
+export async function findTokenByCode(
+  repos: Repositories,
+  keyring: HmacKeyring,
+  advisorId: string,
+  code: string,
+): Promise<BookingToken | undefined> {
+  for (const [keyId, key] of keyring.keys) {
+    const token = await repos.bookingTokens.findByHash(advisorId, hashBookingCode(code, key));
+    if (token && tokenKeyId(token) === keyId) return token;
+  }
+  return undefined;
+}
+
+/**
+ * Impide arrancar si hay tokens utilizables emitidos con una clave que ya no está en el llavero:
+ * quedarían sin poder validarse. El mensaje solo nombra versiones de clave, nunca valores ni hashes.
+ */
+export async function assertKeyringRetainsUsableTokens(repos: Repositories, keyring: HmacKeyring, now: Date): Promise<void> {
+  const usable = await repos.bookingTokens.countUsableByKeyId(now);
+  const orphaned = Object.keys(usable).filter((id) => !keyring.keys.has(id));
+  if (orphaned.length > 0) {
+    throw new Error(
+      `Hay códigos de reserva vigentes emitidos con claves retiradas del llavero (${orphaned.sort().join(', ')}). ` +
+        'Conserva esas claves hasta que caduquen o se revoquen.',
+    );
+  }
 }
 
 /** 128 bits de un generador criptográfico, codificados en 26 símbolos. */
@@ -65,11 +109,13 @@ export async function issueBookingToken(
   repos: Repositories,
   clock: Clock,
   settings: BookingTokenSettings,
+  limits: ConnectionLimits,
   auth: AuthContext,
   requestId: string,
 ): Promise<{ bookingToken: string; expiresAt: string }> {
   const user = requireUser(auth);
-  if (settings.hmacKey === null) throw featureDisabled();
+  const keyring = settings.keyring;
+  if (keyring === null) throw featureDisabled();
 
   const request = await repos.requests.get(requestId);
   if (!request || request.userId !== user.userId) throw notFound();
@@ -84,7 +130,7 @@ export async function issueBookingToken(
     OPEN_REQUEST_STATUSES.includes(request.status) &&
     advisor?.status === 'ACTIVE' &&
     advisor.bookingConfig?.enabled === true &&
-    connection?.status === 'ACTIVE' &&
+    isBookingConnectionOperational(connection, now, limits) &&
     consent !== undefined;
   if (!bookable) throw bookingUnavailable();
 
@@ -94,7 +140,8 @@ export async function issueBookingToken(
     requestId: request.id,
     userId: user.userId,
     advisorId: request.advisorId,
-    hash: hashBookingCode(code, settings.hmacKey),
+    hash: hashBookingCode(code, keyring.keys.get(keyring.activeId) as string),
+    keyId: keyring.activeId,
     status: 'ACTIVE',
     revokedReason: null,
     issuedAt: now,

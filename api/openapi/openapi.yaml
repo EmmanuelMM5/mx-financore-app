@@ -46,12 +46,14 @@ paths:
         asesor (otro asesor, un asesor inexistente y un usuario sin consentimiento reciben el mismo 404). Devuelve solo una lista cerrada
         de campos: nunca `updatedBy`, credenciales, eventos privados ni datos administrativos.
 
-        `available` significa únicamente que la configuración de reservas está habilitada y el
-        asesor está activo (`Advisor.status` y `bookingConfig.enabled` son independientes y ambos
-        deben estar activos). NO significa que existan horarios libres. Si falta la configuración,
-        está desactivada o el asesor está inactivo, `available` es `false` y el resto es `null`:
-        el cliente debe mostrar su alternativa (p. ej. contacto directo). Las tres causas
-        producen la misma respuesta: la causa interna no se revela al cliente.
+        `available` significa que la configuración de reservas está habilitada, el asesor está
+        activo y su conexión con el calendario es operativa: conexión `ACTIVE` con una primera
+        sincronización exitosa y una sincronización reciente (24 h por omisión, configurable). NO
+        significa que existan horarios libres. Si falta la configuración, está desactivada, el
+        asesor está inactivo, no hay conexión, requiere reautorización, está deshabilitada, aún no
+        completa su primera sincronización o está atrasada, `available` es `false` y el resto es
+        `null`: el cliente debe mostrar su alternativa (p. ej. contacto directo). Todas las causas
+        producen la misma respuesta, byte a byte: la causa interna no se revela al cliente.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
@@ -248,8 +250,8 @@ paths:
         una sola vez (`Cache-Control: no-store`) y solo se guarda su HMAC. Emitir otro revoca el
         anterior. Caduca (72 h por omisión); la caducidad solo impide vinculaciones nuevas y nunca
         cancela una cita ya vinculada. Todas las causas que impiden la emisión (sin consentimiento,
-        solicitud no abierta, reservas apagadas, conexión que requiere reautorización) responden el
-        mismo 409. 503 si la función no está habilitada en el servidor.
+        solicitud no abierta, reservas apagadas, conexión ausente, deshabilitada, que requiere
+        reautorización, sin primera sincronización o atrasada) responden el mismo 409. 503 si la función no está habilitada en el servidor.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:

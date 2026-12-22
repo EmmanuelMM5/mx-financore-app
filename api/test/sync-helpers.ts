@@ -1,6 +1,6 @@
 import { buildApp } from '../src/app.js';
 import { runCalendarSync, type SyncDeps, type SyncReport } from '../src/domain/calendar-sync.js';
-import type { CalendarConnection, ConsultationRequest } from '../src/domain/types.js';
+import type { ConsultationRequest } from '../src/domain/types.js';
 import { MockCalendarSyncSource } from '../src/providers/calendar-sync-mock.js';
 import type { RawCalendarEvent } from '../src/providers/calendar-sync.js';
 import { MockCalendarProvider } from '../src/providers/mocks.js';
@@ -12,6 +12,7 @@ import {
   ADVISOR_1,
   ADVISOR_2,
   NOW,
+  operationalConnection,
   PLATFORM_ADMIN,
   seedBookingConfig,
   TEST_WEBHOOK_SECRET,
@@ -23,18 +24,7 @@ export const HMAC_KEY = 'hmac-key-0123456789-abcdefghijklmnopqrstuvwxyz';
 export const TTL_MS = 72 * 3_600_000;
 export const TOKEN_PATH = (requestId: string) => `/v1/consultation-requests/${requestId}/booking-token`;
 
-export const connection = (advisorId: string, patch: Partial<CalendarConnection> = {}): CalendarConnection => ({
-  advisorId,
-  provider: 'GOOGLE_CALENDAR',
-  calendarId: `calendar-of-${advisorId}`,
-  status: 'ACTIVE',
-  syncToken: null,
-  needsFullSync: false,
-  lastSuccessAt: null,
-  consecutiveFailures: 0,
-  lease: null,
-  ...patch,
-});
+export const connection = operationalConnection;
 
 /** Mundo de prueba: dos asesores con conexión ACTIVE, dos usuarios con consentimiento y solicitud. */
 export function syncWorld(options: { hmacKey?: string | null; logStream?: { write(line: string): void } } = {}) {
@@ -78,15 +68,16 @@ export function syncWorld(options: { hmacKey?: string | null; logStream?: { writ
     'tok-padmin': PLATFORM_ADMIN,
   });
   const hmacKey = options.hmacKey === undefined ? HMAC_KEY : options.hmacKey;
+  const keyring = hmacKey === null ? null : { activeId: 'k1', keys: new Map([['k1', hmacKey]]) };
   const app = buildApp({
     repos,
     clock,
     verifier,
     calendar: new MockCalendarProvider(TEST_WEBHOOK_SECRET),
-    bookingTokens: { hmacKey, ttlMs: TTL_MS },
+    bookingTokens: { keyring, ttlMs: TTL_MS },
     logStream: options.logStream,
   });
-  const deps: SyncDeps = { repos, clock, source, hmacKey, report: (r) => reports.push(r) };
+  const deps: SyncDeps = { repos, clock, source, keyring, report: (r) => reports.push(r) };
 
   /** Crea una solicitud abierta con el flujo real de dominio (sin pasar por HTTP). */
   const request = async (userId: string, advisorId: string, key: string): Promise<ConsultationRequest> => {

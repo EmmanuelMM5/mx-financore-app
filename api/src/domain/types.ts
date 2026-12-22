@@ -142,6 +142,12 @@ export interface BookingToken {
   userId: string;
   advisorId: string;
   hash: string;
+  /**
+   * Versión de la clave HMAC con que se calculó `hash`. Ausente solo en tokens heredados
+   * (anteriores al versionado): equivalen a `k1` y deben migrarse antes de rotar en un entorno
+   * persistente (`backfillLegacyKeyId`).
+   */
+  keyId?: string;
   status: BookingTokenStatus;
   revokedReason: BookingTokenRevocation | null;
   issuedAt: Date;
@@ -160,6 +166,8 @@ export interface CalendarConnection {
   provider: BookingProvider;
   calendarId: string;
   status: ConnectionStatus;
+  /** Momento de la autorización. Permite el seguimiento operativo de una primera sincronización que no llega. */
+  connectedAt: Date;
   syncToken: string | null;
   needsFullSync: boolean;
   lastSuccessAt: Date | null;

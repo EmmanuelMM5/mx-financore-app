@@ -1,10 +1,12 @@
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { assertCanReadRequest } from './domain/access.js';
 import {
+  DEFAULT_CONNECTION_LIMITS,
   loadAdvisorForBookingConfig,
   replaceBookingConfig,
   toBookingConfigResponse,
   toClientBookingView,
+  type ConnectionLimits,
 } from './domain/booking-config.js';
 import { listAdvisorAppointments, toConnectionResponse } from './domain/appointments.js';
 import { issueBookingToken, type BookingTokenSettings } from './domain/booking-token.js';
@@ -24,6 +26,8 @@ export interface AppDeps {
   calendar: CalendarProvider;
   /** Emisión de códigos de reserva. Sin hmacKey la emisión queda desactivada (503). */
   bookingTokens?: BookingTokenSettings;
+  /** Umbrales de la conexión con el calendario para ofrecer reservas. Valores por omisión: 24 h y 60 min. */
+  connectionLimits?: ConnectionLimits;
   /** Destino de logs. Sin él no se registra nada (pruebas). main.ts pasa la salida estándar. */
   logStream?: { write(line: string): void };
 }
@@ -52,6 +56,7 @@ function buildLoggerOptions(stream: { write(line: string): void }) {
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const { repos, clock, verifier, calendar } = deps;
+  const limits = deps.connectionLimits ?? DEFAULT_CONNECTION_LIMITS;
   const app = Fastify({
     logger: deps.logStream ? buildLoggerOptions(deps.logStream) : false,
     // Un id más largo que esto nunca es válido; el router lo rechaza sin ejecutar handlers.
@@ -111,7 +116,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
       const allowed = await repos.consents.findActiveShare(auth.userId, advisor.id, clock.now());
       if (!allowed) throw notFound();
     }
-    return toClientBookingView(advisor, calendar, await repos.connections.get(advisor.id));
+    return toClientBookingView(advisor, calendar, await repos.connections.get(advisor.id), clock.now(), limits);
   });
 
   // Configuración de reservas: propietario o PLATFORM_ADMIN. Nunca expone datos financieros.
@@ -145,7 +150,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   // Código de reserva para una solicitud propia. Se muestra una sola vez; nunca se guarda en claro.
   app.post<{ Params: { id: string } }>('/v1/consultation-requests/:id/booking-token', async (request, reply) => {
     const auth = await authenticate(verifier, request);
-    const issued = await issueBookingToken(repos, clock, deps.bookingTokens ?? { hmacKey: null, ttlMs: 0 }, auth, request.params.id);
+    const issued = await issueBookingToken(repos, clock, deps.bookingTokens ?? { keyring: null, ttlMs: 0 }, limits, auth, request.params.id);
     return reply.status(201).header('cache-control', 'no-store').send(issued);
   });
 

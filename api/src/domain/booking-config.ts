@@ -123,6 +123,52 @@ export async function replaceBookingConfig(
   return updated.bookingConfig;
 }
 
+export interface ConnectionLimits {
+  /** Antigüedad máxima de la última sincronización exitosa para seguir ofreciendo reservas. */
+  maxStalenessMs: number;
+  /** Plazo para que llegue la primera sincronización; vencido solo cambia el seguimiento operativo. */
+  firstSyncGraceMs: number;
+}
+
+export const DEFAULT_CONNECTION_LIMITS: ConnectionLimits = {
+  maxStalenessMs: 1440 * 60_000,
+  firstSyncGraceMs: 60 * 60_000,
+};
+
+/**
+ * Estado interno de la conexión para decidir si se ofrecen reservas automatizadas. Nunca se
+ * expone al cliente ni se registra con identificadores: solo `OK` permite reservar.
+ */
+export type BookingConnectionState =
+  | 'OK'
+  | 'MISSING'
+  | 'NEEDS_REAUTH'
+  | 'DISABLED'
+  | 'AWAITING_FIRST_SYNC' // activa, aún sin primera sincronización exitosa; dentro del plazo de seguimiento
+  | 'FIRST_SYNC_OVERDUE' // igual, pero el plazo venció: requiere atención operativa
+  | 'STALE'; // la última sincronización exitosa es demasiado antigua
+
+/** Única fuente de verdad: la usan la vista de clientes y la emisión de códigos de reserva. */
+export function bookingConnectionState(
+  connection: CalendarConnection | undefined,
+  now: Date,
+  limits: ConnectionLimits,
+): BookingConnectionState {
+  if (!connection) return 'MISSING';
+  if (connection.status === 'NEEDS_REAUTH') return 'NEEDS_REAUTH';
+  if (connection.status !== 'ACTIVE') return 'DISABLED';
+  if (connection.lastSuccessAt === null) {
+    return now.getTime() - connection.connectedAt.getTime() > limits.firstSyncGraceMs ? 'FIRST_SYNC_OVERDUE' : 'AWAITING_FIRST_SYNC';
+  }
+  return now.getTime() - connection.lastSuccessAt.getTime() > limits.maxStalenessMs ? 'STALE' : 'OK';
+}
+
+export const isBookingConnectionOperational = (
+  connection: CalendarConnection | undefined,
+  now: Date,
+  limits: ConnectionLimits,
+): boolean => bookingConnectionState(connection, now, limits) === 'OK';
+
 /** Vista completa para propietario o PLATFORM_ADMIN. */
 export function toBookingConfigResponse(config: BookingConfig) {
   return {
@@ -139,13 +185,17 @@ export function toBookingConfigResponse(config: BookingConfig) {
  * Vista para clientes: lista cerrada de campos. `available` solo indica que la configuración
  * está habilitada y el asesor activo; no significa que existan horarios libres.
  */
-export function toClientBookingView(advisor: Advisor, calendar: CalendarProvider, connection?: CalendarConnection) {
+export function toClientBookingView(
+  advisor: Advisor,
+  calendar: CalendarProvider,
+  connection: CalendarConnection | undefined,
+  now: Date,
+  limits: ConnectionLimits,
+) {
   const config = advisor.bookingConfig;
-  // Una conexión que requiere reautorización o está deshabilitada apaga la ruta automatizada de
-  // reservas con la misma respuesta de siempre: la causa no se revela. Sin conexión registrada no
-  // cambia nada (hasta que exista el flujo para conectar, en la Fase B).
-  const connectionBroken = connection !== undefined && connection.status !== 'ACTIVE';
-  if (advisor.status !== 'ACTIVE' || !config?.enabled || connectionBroken) {
+  // Sin una conexión operativa no se ofrece la ruta automatizada. La respuesta es la misma para
+  // cualquier causa: el cliente no sabe si falta la conexión, requiere reautorización o está atrasada.
+  if (advisor.status !== 'ACTIVE' || !config?.enabled || !isBookingConnectionOperational(connection, now, limits)) {
     return { advisorId: advisor.id, available: false, provider: null, bookingPageUrl: null, timezone: null };
   }
   return {

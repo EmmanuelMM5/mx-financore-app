@@ -1,5 +1,5 @@
 import { buildApp } from '../src/app.js';
-import type { BookingConfig } from '../src/domain/types.js';
+import type { BookingConfig, CalendarConnection } from '../src/domain/types.js';
 import { MockCalendarProvider } from '../src/providers/mocks.js';
 import { createInMemoryRepositories } from '../src/repositories/in-memory.js';
 import { DevTokenVerifier, type AuthContext } from '../src/shared/auth.js';
@@ -27,6 +27,21 @@ export function seedBookingConfig(advisorId: string): BookingConfig {
   };
 }
 
+/** Conexión operativa: activa y con una primera sincronización exitosa reciente. */
+export const operationalConnection = (advisorId: string, patch: Partial<CalendarConnection> = {}): CalendarConnection => ({
+  advisorId,
+  provider: 'GOOGLE_CALENDAR',
+  calendarId: `calendar-of-${advisorId}`,
+  status: 'ACTIVE',
+  connectedAt: new Date('2027-02-01T00:00:00Z'),
+  syncToken: null,
+  needsFullSync: false,
+  lastSuccessAt: new Date(NOW),
+  consecutiveFailures: 0,
+  lease: null,
+  ...patch,
+});
+
 export function setup(options: { logStream?: { write(line: string): void } } = {}) {
   const repos = createInMemoryRepositories();
   for (const [id, tenantId] of [['adv-1', 't1'], ['adv-2', 't2']] as const) {
@@ -37,6 +52,7 @@ export function setup(options: { logStream?: { write(line: string): void } } = {
       bookingConfig: seedBookingConfig(id),
       contactChannels: ['EMAIL'],
     });
+    repos.connections.seed(operationalConnection(id));
   }
   repos.advisors.seed({
     id: 'adv-off',

@@ -96,6 +96,34 @@ export class InMemoryBookingTokenRepository implements BookingTokenRepository {
     return undefined;
   }
 
+  async countUsableByKeyId(now: Date): Promise<Record<string, number>> {
+    const counts: Record<string, number> = {};
+    for (const t of this.items.values()) {
+      if (t.status !== 'ACTIVE' || t.expiresAt <= now) continue;
+      const id = t.keyId ?? 'k1';
+      counts[id] = (counts[id] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  async backfillLegacyKeyId(keyId: string): Promise<number> {
+    let changed = 0;
+    for (const t of this.items.values()) {
+      if (t.keyId === undefined) {
+        t.keyId = keyId;
+        changed++;
+      }
+    }
+    return changed;
+  }
+
+  /** Solo para pruebas: simula un token anterior al versionado. */
+  seedLegacy(token: BookingToken): void {
+    const { keyId: _omit, ...legacy } = token;
+    void _omit;
+    this.items.set(token.id, copy(legacy));
+  }
+
   async markLinked(id: string, now: Date): Promise<void> {
     const found = this.items.get(id);
     if (found?.status === 'ACTIVE') {

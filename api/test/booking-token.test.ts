@@ -48,7 +48,7 @@ describe('configuración de la caducidad', () => {
   });
 
   it('la clave HMAC no tiene valor por omisión y una corta impide arrancar sin repetirla', () => {
-    expect(loadConfig({ AUTH_MODE: 'dev' }).bookingTokenHmacKey).toBeNull();
+    expect(loadConfig({ AUTH_MODE: 'dev' }).bookingTokenKeyring).toBeNull();
     let message = '';
     try {
       loadConfig({ AUTH_MODE: 'dev', BOOKING_TOKEN_HMAC_KEY: 'clave-corta' });

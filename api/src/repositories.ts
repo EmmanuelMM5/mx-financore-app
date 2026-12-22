@@ -114,6 +114,18 @@ export interface BookingTokenRepository {
   /** Busca por HMAC dentro de un asesor, cualquiera que sea su estado. El dominio decide. */
   findByHash(advisorId: string, hash: string): Promise<BookingToken | undefined>;
 
+  /**
+   * Tokens utilizables (`ACTIVE` y no caducados) agrupados por versión de clave; los heredados
+   * sin `keyId` cuentan como `k1`. Solo cuentas: sirve para decidir si una clave puede retirarse.
+   */
+  countUsableByKeyId(now: Date): Promise<Record<string, number>>;
+
+  /**
+   * Migración previa a rotar claves en un entorno persistente: asigna `keyId` a los tokens que
+   * no lo tienen. Idempotente; devuelve cuántos cambió.
+   */
+  backfillLegacyKeyId(keyId: string): Promise<number>;
+
   /** Idempotente: `ACTIVE` pasa a `LINKED`; en cualquier otro estado no cambia nada. */
   markLinked(id: string, now: Date): Promise<void>;
 
