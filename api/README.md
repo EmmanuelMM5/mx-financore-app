@@ -86,6 +86,10 @@ Solo con mocks: no hay OAuth, llamadas a Google, planificador ni infraestructura
 - **Rotación de claves HMAC:** cada token guarda su `keyId`. Procedimiento: (1) migrar los tokens heredados sin `keyId` a `k1` (`backfillLegacyKeyId`) **antes** de activar la rotación en un entorno persistente; (2) añadir `k2` al llavero y marcarla activa, conservando `k1`; (3) retirar `k1` solo cuando no queden tokens utilizables con ella: el arranque falla si se retira una clave con tokens vigentes (`assertKeyringRetainsUsableTokens`; el error nombra solo el `keyId`). Nada de esto se registra en logs.
 - Un evento cuyo código no se puede validar queda `UNMATCHED` y nunca `BOOKED`. Sin `event.created` queda `PENDING_VALIDATION`.
 
+### B1.0 — contrato compartido de repositorios (hecho)
+- `test/contract/repositories.contract.ts` + `test/contract/in-memory.fixture.ts`; `test/repositories.contract.test.ts` lo ejecuta contra memoria (49 casos, concurrencia incluida). Una implementación nueva solo aporta una `ContractFixture`.
+- Ajustes aprobados para B1.1 a B1.5 (transacciones compartidas, fencing con generación, secuencia de idempotencia, `backfill` explícito): ver `docs/ARCHITECTURE.md` §8.2. No implementados.
+
 ### Pendientes para B1 (persistencia PostgreSQL)
 - Persistir `keyId` en cada token (columna obligatoria tras la migración).
 - Migración idempotente de tokens heredados sin `keyId` a `k1`, ejecutada antes de activar la rotación.
