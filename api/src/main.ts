@@ -15,6 +15,7 @@ const app = buildApp({
   clock: systemClock,
   verifier: new DevTokenVerifier({}),
   calendar: new MockCalendarProvider(config.calendarWebhookSecret),
+  logStream: process.stdout,
 });
 
 await app.listen({ port: config.port, host: config.host });

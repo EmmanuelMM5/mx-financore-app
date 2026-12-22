@@ -27,7 +27,7 @@ export function seedBookingConfig(advisorId: string): BookingConfig {
   };
 }
 
-export function setup() {
+export function setup(options: { logStream?: { write(line: string): void } } = {}) {
   const repos = createInMemoryRepositories();
   for (const [id, tenantId] of [['adv-1', 't1'], ['adv-2', 't2']] as const) {
     repos.advisors.seed({
@@ -66,7 +66,7 @@ export function setup() {
     'tok-admin': ADMIN,
     'tok-padmin': PLATFORM_ADMIN,
   });
-  const app = buildApp({ repos, clock: fixedClock(NOW), verifier, calendar });
+  const app = buildApp({ repos, clock: fixedClock(NOW), verifier, calendar, logStream: options.logStream });
   return { app, repos, calendar };
 }
 

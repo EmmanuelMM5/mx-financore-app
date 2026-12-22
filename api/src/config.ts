@@ -28,14 +28,11 @@ export function parseWebhookSecret(env: NodeJS.ProcessEnv, name: string): string
  */
 export function loadConfig(env: NodeJS.ProcessEnv): Config {
   if (env.AUTH_MODE !== 'dev') {
-    throw new Error(
-      `AUTH_MODE inválido o ausente (${env.AUTH_MODE ?? 'sin definir'}). ` +
-        "Modo soportado: 'dev' (solo desarrollo local).",
-    );
+    throw new Error("AUTH_MODE inválido o ausente. Modo soportado: 'dev' (solo desarrollo local).");
   }
   const port = Number(env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`PORT inválido: ${env.PORT}`);
+    throw new Error('PORT inválido.');
   }
   return {
     authMode: 'dev',

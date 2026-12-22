@@ -46,6 +46,16 @@ Base del backend: dominio, contrato OpenAPI, autorización por asesor, consentim
 - `GET /v1/advisors/{id}/booking` (vista para clientes, con la regla de consentimiento intacta) devuelve solo `advisorId`, `available`, `provider`, `bookingPageUrl` y `timezone`. `available` = configuración habilitada **y** asesor `ACTIVE`; no implica horarios libres. Si no, `available: false` y el resto `null`. Cambio de contrato respecto a FC-00: antes devolvía 200 con `bookingPageUrl` posiblemente nulo.
 - `GOOGLE_CALENDAR` es el único proveedor configurable. `MockCalendarProvider` sigue siendo solo para pruebas internas.
 
+## Política de datos en URLs, logs y errores
+
+Definida en `docs/ARCHITECTURE.md` §8.1 y comprobada por `test/security-policy.test.ts`. En la API:
+- Ids de ruta: `^[A-Za-z0-9_-]{1,64}$`, validados antes de cualquier handler (400 sin eco). `Idempotency-Key`: `^[A-Za-z0-9._:-]{1,128}$`.
+- 404 de ruta y errores del framework (parámetro demasiado largo, URL mal formada) devuelven Problem Details genérico; antes repetían la URL, incluida la query.
+- Logging activo solo si se pasa `logStream` a `buildApp` (`main.ts` usa la salida estándar): método, patrón de ruta, código y duración. Sin cabeceras, cuerpos, query ni direcciones. Los 5xx se registran por nombre de clase.
+- Cambio de comportamiento: antes un id largo daba 414 con el valor en el cuerpo; ahora es 400 Problem. Un id malformado da 400 aunque no haya token.
+- Los mensajes de configuración al arrancar (`AUTH_MODE`, `PORT`) ya no repiten el valor leído.
+- `bookingToken` solo está diseñado (ARCHITECTURE §8.1, punto 8); se implementa con FA-03.
+
 ## Cómo verificar un enlace real de Google Calendar
 
 `ALLOWED_BOOKING_HOSTS` (`src/domain/booking-config.ts`) contiene hoy `calendar.google.com` y `calendar.app.google`. Son candidatos aportados por el propietario del proyecto: **no están verificados** contra un enlace real y la ruta de la URL no se valida. No se añaden hosts ni formatos de ruta hasta completar este procedimiento (sin llamadas externas desde el código):

@@ -84,6 +84,24 @@ Definir OpenAPI, errores, autenticación, autorización y esquemas antes de prog
 - Nunca cancelar una reserva por fallo de email o falta de confirmación de asistencia.
 - Métricas de costo, volumen y errores desde piloto; revisar obligaciones legales mexicanas antes de producción.
 
+### 8.1 Política transversal: datos en URLs, logs y errores
+Objetivo: que datos personales, financieros, credenciales o respuestas de cuestionarios no aparezcan en URLs, logs ni mensajes de error. Aplica a todo endpoint, integración y tarea nueva.
+
+1. **Ids opacos.** Los recursos expuestos usan identificadores aleatorios (UUID v4 o folio de 80 bits), nunca derivados de datos personales. En rutas solo se aceptan `[A-Za-z0-9_-]` hasta 64 caracteres; otro valor da 400 sin repetirse.
+2. **Tres identificadores distintos.** `consultationRequestId` (interno, ruta de Advisor), `folio` (público, visible para personas, 16 caracteres) y `bookingToken` (correlación con un proveedor externo). No se intercambian ni se derivan entre sí.
+3. **Sin datos personales en rutas ni query strings.** Hoy ningún endpoint usa query. Los datos personales viajan en cuerpos JSON sobre HTTPS.
+4. **Un id en la URL nunca sustituye a la autenticación ni a la autorización por recurso.** Conocer un id válido no concede acceso; cada lectura y escritura verifica rol, propiedad y consentimiento.
+5. **Logs.** Solo método, patrón de ruta (`/v1/advisors/:id/booking`, no la URL real), código de estado y duración. Sin cabeceras, cuerpos, query, direcciones remotas ni ids de recursos. Los errores 5xx se registran por nombre de clase, sin mensaje ni pila, porque pueden contener datos del usuario.
+6. **Errores.** Siempre Problem Details con texto estático: no repiten valores enviados por el cliente, también los 404 de ruta, los 400 de parámetros y los errores del framework.
+7. **Sin credenciales ni tokens de autenticación en URLs.** La credencial va en `Authorization`.
+8. **`bookingToken`** (diseño; se implementa con FA-03): referencia aleatoria de al menos 128 bits que correlaciona una reserva externa con una solicitud. Se guarda solo su hash; el valor se muestra una vez; caduca, se revoca y es de un solo uso por reserva. **No concede acceso a ningún dato por sí mismo**: cualquier lectura sigue exigiendo autenticación y autorización. En enlaces o parámetros que lleguen a terceros viaja el token, no el folio.
+9. **Minimización en integraciones externas** (incluido Google Calendar): solo el `calendarId` configurado; se descartan de inmediato los eventos ajenos; no se guardan títulos, descripciones ni invitados de eventos no vinculados; sin respuestas financieras ni datos de precalificación; el scope OAuth más acotado posible; tokens OAuth cifrados y en un gestor de secretos.
+10. **Pruebas obligatorias** (`api/test/security-policy.test.ts`): sin eco de datos en errores, sin datos en logs, ids opacos y contrato OpenAPI conforme (sin query ni cookies, ids acotados, autenticación solo por cabecera).
+
+**Orden de comprobaciones y no revelación de existencia.** Cada petición se evalúa en este orden: (1) forma del id de ruta, 400 sin repetir el valor; (2) autenticación, 401; (3) autorización y búsqueda del recurso. El paso 1 solo mira la forma del texto y no consulta datos, así que no distingue recursos existentes de inexistentes; un id bien formado da el mismo 401 sin token exista o no. En el paso 3, quien no tiene derecho sobre un recurso recibe la misma respuesta que si no existiera: 404 en lecturas de recursos de terceros (`/booking`, prospectos, revocación de consentimientos ajenos) y 403 uniforme, con id existente o no, cuando el rol entero no tiene acceso (`/booking-config`). Las pruebas comparan ambas respuestas byte a byte.
+
+Deuda conocida: `index.html` incumple los puntos 1 y 3 (`/signup?data=` serializa el diagnóstico en la URL). Debe resolverse con la historia del cuestionario inicial, antes de cualquier piloto público.
+
 ## 9. Estrategia de implementación
 FC-00: estructura, dominio, OpenAPI, mocks y tests. Luego FA-01/02; resolver factibilidad de FA-03 antes de notificaciones. Después FA-04–07, FA-08–10, y FA-11. PR pequeños, revisión de diffs, pruebas y aprobación antes de despliegue.
 

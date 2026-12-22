@@ -5,7 +5,12 @@ info:
   summary: Contrato inicial (FC-00). Solo describe los endpoints implementados.
   description: |
     Los endpoints candidatos restantes de docs/ARCHITECTURE.md §7 se añaden junto con la
-    tarea que los implementa. Los errores usan Problem Details (RFC 9457).
+    tarea que los implementa. Los errores usan Problem Details (RFC 9457), también los de ruta
+    inexistente (404) y los de parámetros mal formados (400).
+
+    Política de datos (docs/ARCHITECTURE.md §8.1): las URLs solo llevan identificadores opacos,
+    sin query strings; los datos personales viajan en cuerpos JSON sobre HTTPS; la credencial va
+    en la cabecera `Authorization`; ningún error ni log repite valores enviados por el cliente.
   license:
     name: Proprietary
     identifier: LicenseRef-Proprietary
@@ -38,7 +43,7 @@ paths:
       summary: Vista de reservas del asesor para clientes
       description: |
         Visible para el propio asesor o para un usuario con consentimiento vigente hacia ese
-        asesor (otro asesor recibe 403; sin consentimiento, 404). Devuelve solo una lista cerrada
+        asesor (otro asesor, un asesor inexistente y un usuario sin consentimiento reciben el mismo 404). Devuelve solo una lista cerrada
         de campos: nunca `updatedBy`, credenciales, eventos privados ni datos administrativos.
 
         `available` significa únicamente que la configuración de reservas está habilitada y el
@@ -56,7 +61,6 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/ClientBookingView' }
         '401': { $ref: '#/components/responses/Problem' }
-        '403': { $ref: '#/components/responses/Problem' }
         '404': { $ref: '#/components/responses/Problem' }
   /v1/advisors/{id}/booking-config:
     get:
@@ -185,9 +189,12 @@ paths:
         - name: Idempotency-Key
           in: header
           required: true
+          description: Clave elegida por el cliente. Debe ser aleatoria; nunca datos personales.
           schema:
             type: string
             minLength: 1
+            maxLength: 128
+            pattern: '^[A-Za-z0-9._:-]{1,128}$'
       requestBody:
         required: true
         content:
@@ -263,8 +270,14 @@ components:
       name: id
       in: path
       required: true
+      description: >-
+        Identificador opaco y aleatorio generado por el servidor. Nunca contiene datos
+        personales y no sustituye a la autenticación ni a la autorización por recurso.
+        Un valor fuera de esta forma responde 400 sin repetirlo.
       schema:
         type: string
+        maxLength: 64
+        pattern: '^[A-Za-z0-9_-]{1,64}$'
   responses:
     Problem:
       description: Error (Problem Details, RFC 9457).

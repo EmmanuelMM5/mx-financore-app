@@ -1,5 +1,5 @@
-import Fastify, { type FastifyInstance } from 'fastify';
-import { assertCanReadRequest, assertOwnAdvisor } from './domain/access.js';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
+import { assertCanReadRequest } from './domain/access.js';
 import {
   loadAdvisorForBookingConfig,
   replaceBookingConfig,
@@ -13,32 +13,82 @@ import type { Repositories } from './repositories.js';
 import { authenticate, requireAdvisor, type TokenVerifier } from './shared/auth.js';
 import type { Clock } from './shared/clock.js';
 import { AppError, invalidRequest, notFound } from './shared/errors.js';
+import { MAX_ID_LENGTH, OPAQUE_ID_PATTERN } from './shared/ids.js';
 
 export interface AppDeps {
   repos: Repositories;
   clock: Clock;
   verifier: TokenVerifier;
   calendar: CalendarProvider;
+  /** Destino de logs. Sin él no se registra nada (pruebas). main.ts pasa la salida estándar. */
+  logStream?: { write(line: string): void };
+}
+
+const PROBLEM = 'application/problem+json';
+
+/**
+ * Política de logs (docs/ARCHITECTURE.md §8.1): solo método, patrón de ruta (nunca la URL real ni
+ * la query), código y duración. Sin cabeceras, cuerpos ni direcciones remotas. Los errores 5xx se
+ * registran por nombre de clase: el mensaje puede contener datos del usuario.
+ */
+function buildLoggerOptions(stream: { write(line: string): void }) {
+  return {
+    level: 'info',
+    stream,
+    redact: { paths: ['req.headers', 'res.headers'], remove: true },
+    serializers: {
+      req: (req: { method: string; routeOptions?: { url?: string } }) => ({
+        method: req.method,
+        route: req.routeOptions?.url ?? 'unmatched',
+      }),
+      res: (res: { statusCode: number }) => ({ statusCode: res.statusCode }),
+    },
+  };
 }
 
 export function buildApp(deps: AppDeps): FastifyInstance {
   const { repos, clock, verifier, calendar } = deps;
-  const app = Fastify({ logger: false });
+  const app = Fastify({
+    logger: deps.logStream ? buildLoggerOptions(deps.logStream) : false,
+    // Un id más largo que esto nunca es válido; el router lo rechaza sin ejecutar handlers.
+    routerOptions: { maxParamLength: MAX_ID_LENGTH },
+    // Errores del propio Fastify (URL mal formada, parámetro demasiado largo) traen la ruta en el
+    // mensaje: se sustituyen por un Problem genérico.
+    frameworkErrors: (_error, _request, reply) =>
+      // El tipo de `reply` aquí es el de la instancia aún sin rutas; se estrecha al genérico.
+      (reply as unknown as FastifyReply)
+        .status(400)
+        .type(PROBLEM)
+        .send(invalidRequest('Solicitud malformada.').toProblem()),
+  });
 
-  app.setErrorHandler((error, _request, reply) => {
+  // Los ids de ruta tienen forma fija. Se valida antes de cualquier handler y sin repetir el valor.
+  app.addHook('preValidation', async (request) => {
+    const id = (request.params as { id?: unknown } | undefined)?.id;
+    if (id !== undefined && (typeof id !== 'string' || !OPAQUE_ID_PATTERN.test(id))) {
+      throw invalidRequest('Identificador de recurso inválido.');
+    }
+  });
+
+  app.setNotFoundHandler((_request, reply) =>
+    reply.status(404).type(PROBLEM).send(notFound('Ruta no encontrada.').toProblem()),
+  );
+
+  app.setErrorHandler((error, request, reply) => {
     if (error instanceof AppError) {
-      return reply.status(error.status).type('application/problem+json').send(error.toProblem());
+      return reply.status(error.status).type(PROBLEM).send(error.toProblem());
     }
     // Errores de validación/parseo de Fastify llevan statusCode 4xx; el resto es interno.
     const status = (error as { statusCode?: number }).statusCode;
     if (status && status >= 400 && status < 500) {
-      const problem = invalidRequest('Solicitud malformada.').toProblem();
-      return reply.status(400).type('application/problem+json').send(problem);
+      return reply.status(400).type(PROBLEM).send(invalidRequest('Solicitud malformada.').toProblem());
     }
+    // Sin mensaje ni pila: podrían contener datos del usuario.
+    request.log.error({ errorName: error instanceof Error ? error.name : 'unknown' }, 'internal error');
     // No se filtran detalles internos al cliente.
     return reply
       .status(500)
-      .type('application/problem+json')
+      .type(PROBLEM)
       .send({ type: 'https://financore.mx/problems/internal', title: 'Error interno', status: 500 });
   });
 
@@ -51,7 +101,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     if (!advisor) throw notFound();
 
     if (auth.role === 'advisor') {
-      assertOwnAdvisor(auth, advisor);
+      // Un asesor ajeno recibe el mismo 404 que un id inexistente: no se revela que el asesor existe.
+      if (auth.advisorId !== advisor.id) throw notFound();
     } else {
       const allowed = await repos.consents.findActiveShare(auth.userId, advisor.id, clock.now());
       if (!allowed) throw notFound();

@@ -1,7 +1,7 @@
 import type { Repositories } from '../repositories.js';
 import type { Clock } from '../shared/clock.js';
 import { conflict, forbidden, invalidRequest, notFound } from '../shared/errors.js';
-import { newFolio, newId } from '../shared/ids.js';
+import { IDEMPOTENCY_KEY_PATTERN, newFolio, newId } from '../shared/ids.js';
 import { hasActiveConsent } from './access.js';
 import type { ConsultationRequest } from './types.js';
 
@@ -24,7 +24,9 @@ export async function createConsultationRequest(
   clock: Clock,
   input: CreateRequestInput,
 ): Promise<{ request: ConsultationRequest; created: boolean }> {
-  if (!input.idempotencyKey) throw invalidRequest('Falta Idempotency-Key.');
+  if (!IDEMPOTENCY_KEY_PATTERN.test(input.idempotencyKey)) {
+    throw invalidRequest('Idempotency-Key inválida: 1 a 128 caracteres entre letras, números y . _ : -');
+  }
 
   const replay = await repos.requests.findByIdempotencyKey(input.userId, input.idempotencyKey);
   if (replay) return { request: replay, created: false };

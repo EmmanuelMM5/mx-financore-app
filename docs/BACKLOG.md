@@ -108,5 +108,7 @@ Cuestionario inicial (9 opciones aprobadas), resultado híbrido y semáforo sin 
 - Código probado y documentado; lint/typecheck/test sin fallos.
 - Criterios de aceptación reproducibles; pruebas negativas de autorización.
 - Sin secretos ni datos financieros en logs, enlaces o correos.
+- **Criterio transversal (docs/ARCHITECTURE.md §8.1), aplicable a toda tarea:** sin datos personales, financieros, credenciales ni respuestas de cuestionarios en URLs, logs ni mensajes de error; ids opacos; un id nunca sustituye a la autorización; pruebas de autorización, aislamiento, filtración, logs y errores; contrato OpenAPI sin query ni cookies para datos. `api/test/security-policy.test.ts` debe seguir pasando.
+- **Bloqueo de piloto público:** `index.html` envía el diagnóstico en la URL (`/signup?data=`) y debe corregirse en la historia del cuestionario inicial antes de exponerlo.
 - Cambios pequeños y revisados; documentación actualizada.
 - Integraciones externas comprobadas en sandbox antes de producción.

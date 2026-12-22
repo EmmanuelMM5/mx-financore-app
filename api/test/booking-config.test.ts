@@ -278,9 +278,9 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
     }
   });
 
-  it('conserva las reglas de acceso: asesor ajeno 403, sin consentimiento 404, sin token 401', async () => {
+  it('conserva las reglas de acceso: asesor ajeno 404 (igual que inexistente), sin consentimiento 404, sin token 401', async () => {
     const { app } = setup();
-    expect((await clientView(app, 'tok-adv2')).statusCode).toBe(403);
+    expect((await clientView(app, 'tok-adv2')).statusCode).toBe(404);
     expect((await clientView(app, 'tok-b')).statusCode).toBe(404);
     expect((await clientView(app, 'tok-admin')).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url: '/v1/advisors/adv-1/booking' })).statusCode).toBe(401);
@@ -413,10 +413,10 @@ describe('GET /v1/advisors/{id}/booking — vista para clientes', () => {
       expect((await clientView(app, 'tok-adv2', 'adv-2')).json().available).toBe(false);
     });
 
-    it('el fallback no sustituye a la autorización: ajeno 403, sin consentimiento 404', async () => {
+    it('el fallback no sustituye a la autorización: ajeno 404, sin consentimiento 404', async () => {
       const { app } = setup();
       await putCfg(app, 'tok-adv1', { ...valid, enabled: false });
-      expect((await clientView(app, 'tok-adv2')).statusCode).toBe(403);
+      expect((await clientView(app, 'tok-adv2')).statusCode).toBe(404);
       expect((await clientView(app, 'tok-b')).statusCode).toBe(404);
       // user-a solo consintió a adv-1: ni adv-2 ni un asesor inactivo ofrecen fallback.
       expect((await clientView(app, 'tok-a', 'adv-2')).statusCode).toBe(404);

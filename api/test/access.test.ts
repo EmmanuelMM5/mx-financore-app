@@ -95,7 +95,7 @@ describe('aislamiento por asesor', () => {
     const { app } = setup();
     const url = '/v1/advisors/adv-1/booking';
     expect((await app.inject({ method: 'GET', url, headers: bearer('tok-adv1') })).statusCode).toBe(200);
-    expect((await app.inject({ method: 'GET', url, headers: bearer('tok-adv2') })).statusCode).toBe(403);
+    expect((await app.inject({ method: 'GET', url, headers: bearer('tok-adv2') })).statusCode).toBe(404);
     expect((await app.inject({ method: 'GET', url, headers: bearer('tok-a') })).statusCode).toBe(200);
     expect((await app.inject({ method: 'GET', url, headers: bearer('tok-b') })).statusCode).toBe(404);
   });
